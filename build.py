@@ -29,11 +29,9 @@ PATH_BUILD_WINDOWS: str = "build_on_windows.py"
 # ffmpeg/bin holds a single target at a time; this records which one it was built for.
 FFMPEG_TARGET_STAMP: str = "./ffmpeg/bin/.gozen_target"
 
-# godot-cpp (master/v10.x) versions independently from Godot: the target Godot
-# API is now selected at build time. We pin it explicitly so the build stays
-# reproducible even as master's default api_version drifts upward.
+# Target Godot API passed to godot-cpp as `api_version` (required, no default).
 # Must match `compatibility_minimum` in addons/gde_gozen/gozen.gdextension.
-GODOT_API_VERSION: str = "4.7"
+GODOT_API_VERSION: str = "4.8"
 
 ARCH_X86_64: str = "x86_64"
 ARCH_X86_32: str = "x86_32"

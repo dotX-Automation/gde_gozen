@@ -97,7 +97,7 @@ bool open_format_context(const String& path, const PackedByteArray& bytes, const
 			}
 			install_interrupt_callback(temp_format_ctx, interrupt);
 		}
-		if (avformat_open_input(&temp_format_ctx, path.utf8(), nullptr, &options) != 0) {
+		if (avformat_open_input(&temp_format_ctx, path.utf8().get_data(), nullptr, &options) != 0) {
 			av_dict_free(&options);
 			return pipeline_err("Couldn't open file");
 		}
