@@ -18,7 +18,6 @@ import os
 import sys
 import platform as os_platform
 import subprocess
-import glob
 import shutil
 import urllib.request
 import tarfile
@@ -32,6 +31,9 @@ FFMPEG_TARGET_STAMP: str = "./ffmpeg/bin/.gozen_target"
 # Target Godot API passed to godot-cpp as `api_version` (required, no default).
 # Must match `compatibility_minimum` in addons/gde_gozen/gozen.gdextension.
 GODOT_API_VERSION: str = "4.8"
+
+# Emscripten SDK of the web target: the version Godot GODOT_API_VERSION builds its web templates with.
+EMSCRIPTEN_VERSION: str = "6.0.12"
 
 ARCH_X86_64: str = "x86_64"
 ARCH_X86_32: str = "x86_32"
@@ -87,7 +89,6 @@ DISABLED_MODULES = [
     # Others
     "--disable-muxers",
     "--disable-encoders",
-    "--disable-postproc",
     "--disable-avdevice",
     "--disable-avfilter",
     "--disable-sndio",
@@ -242,14 +243,9 @@ def compile_libaom(platform: str, arch: str) -> None:
     prefix = os.path.abspath("./ffmpeg/bin")
     build_dir = "./libaom/build"
 
-    cache_file = os.path.join(build_dir, "CMakeCache.txt")
-    cmake_files_dir = os.path.join(build_dir, "CMakeFiles")
-    if os.path.exists(cache_file):
-        os.remove(cache_file)
-    if os.path.exists(cmake_files_dir):
-        shutil.rmtree(cmake_files_dir)
-
-    os.makedirs(build_dir, exist_ok=True)
+    # Starts empty for every target: CMake never regenerates an existing aom.pc.
+    shutil.rmtree(build_dir, ignore_errors=True)
+    os.makedirs(build_dir)
 
     cmd = [
         "cmake",
@@ -276,7 +272,7 @@ def compile_libaom(platform: str, arch: str) -> None:
             "x86-mingw-gcc.cmake" if arch == ARCH_X86_32 else "x86_64-mingw-gcc.cmake"
         )
         cmd += [
-            f"-DCMAKE_TOOLCHAIN_FILE={os.path.abspath(f'./libaom/build/cmake/toolchains/{aom_toolchain}')}",
+            f"-DCMAKE_TOOLCHAIN_FILE={os.path.abspath(f'./libaom/cmake/toolchains/{aom_toolchain}')}",
             "-DCMAKE_SYSTEM_NAME=Windows",
         ]
     elif platform == OS_MACOS:
@@ -298,6 +294,7 @@ def compile_libaom(platform: str, arch: str) -> None:
         cmd += [
             "-DCONFIG_RUNTIME_CPU_DETECT=0",
             "-DAOM_TARGET_CPU=generic",
+            "-DCMAKE_BUILD_TYPE=Release",
         ]
 
     if subprocess.run(cmd, cwd=build_dir).returncode != 0:
@@ -313,7 +310,7 @@ def compile_libaom(platform: str, arch: str) -> None:
 
 
 def compile_libressl(platform: str, arch: str) -> None:
-    libressl_version = "3.9.2"
+    libressl_version = "4.4.1"
     libressl_dir = f"libressl-{libressl_version}"
     tar_name = f"{libressl_dir}.tar.gz"
 
@@ -714,11 +711,10 @@ def compile_ffmpeg_android(arch: str) -> None:
     print("Compiling FFmpeg for Android finished!")
 
 
-def compile_ffmpeg_web(arch: str) -> None:
-    # NOTE: No C# support yet for web builds.
+def activate_emsdk() -> None:
     print("Install/activate emsdk ...")
-    subprocess.run(["emsdk/emsdk", "install", "3.1.64"], check=True)
-    subprocess.run(["emsdk/emsdk", "activate", "3.1.64"], check=True)
+    subprocess.run(["emsdk/emsdk", "install", EMSCRIPTEN_VERSION], check=True)
+    subprocess.run(["emsdk/emsdk", "activate", EMSCRIPTEN_VERSION], check=True)
 
     emsdk_output = subprocess.check_output(
         ["bash", "-c", "source ./emsdk/emsdk_env.sh && env"], text=True
@@ -728,19 +724,17 @@ def compile_ffmpeg_web(arch: str) -> None:
         key, _, value = line.partition("=")
         os.environ[key] = value
 
+
+def compile_ffmpeg_web(arch: str) -> None:
+    # NOTE: No C# support yet for web builds.
+    prefix_bin = os.path.abspath("./ffmpeg/bin")
+    # emconfigure replaces PKG_CONFIG_PATH with EM_PKG_CONFIG_PATH.
+    os.environ["EM_PKG_CONFIG_PATH"] = f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig"
     compile_libvpx(OS_WEB, arch)
     compile_libaom(OS_WEB, arch)
     compile_libressl(OS_WEB, arch)
 
     print("Configuring FFmpeg for Web ...")
-
-    path: str = "./addons/gde_gozen/"
-    target_include_dir: str = f"{path}/include"
-    ffmpeg_bin_dir: str = "ffmpeg/bin"
-    ffmpeg_lib_dir: str = f"{ffmpeg_bin_dir}/lib"
-    ffmpeg_include_dir: str = f"{ffmpeg_bin_dir}/include"
-
-    os.makedirs(path, exist_ok=True)
 
     cmd = [
         "emconfigure",
@@ -753,6 +747,7 @@ def compile_ffmpeg_web(arch: str) -> None:
         "--enable-static",
         "--disable-shared",
         "--prefix=./bin",
+        "--pkg-config-flags=--static",
         "--enable-cross-compile",
         "--target-os=none",
         "--arch=wasm32",
@@ -825,15 +820,6 @@ def compile_ffmpeg_web(arch: str) -> None:
         print("Error: FFmpeg failed!")
         sys.exit(1)
 
-    print("Copying static lib files (.a) ...")
-    for file in glob.glob(os.path.join(ffmpeg_lib_dir, "*.a")):
-        print(f"Copying {file} to {path}")
-        shutil.copy2(file, path)
-
-    if os.path.exists(target_include_dir):
-        shutil.rmtree(target_include_dir)
-    shutil.copytree(ffmpeg_include_dir, target_include_dir)
-
     print("Compiling FFmpeg for Web finished!")
 
 
@@ -901,6 +887,9 @@ def main():
     clean_scons = False
     if _print_options("Clean Scons?", ["yes", "no"]) == 1:
         clean_scons = True
+
+    if platform == OS_WEB:
+        activate_emsdk()
 
     if _print_options("(Re)compile ffmpeg?", ["yes", "no"]) == 1:
         compile_ffmpeg(platform, arch)

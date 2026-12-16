@@ -62,4 +62,4 @@ addons/gde_gozen/bin/*
 
 .idea/
 .qodo/
-/libressl-3.9.2
+/libressl-*/

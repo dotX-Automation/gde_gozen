@@ -44,7 +44,7 @@ elif "windows" in platform:
     env.Append(
         CPPPATH=["ffmpeg/bin/include"],
         LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
-        LIBS=["ws2_32", "bcrypt", "secur32", "shlwapi", "mfuuid", "strmiids", "z"],
+        LIBS=["ws2_32", "bcrypt", "ncrypt", "crypt32", "secur32", "shlwapi", "mfuuid", "strmiids", "z"],
     )
 elif "macos" in platform:
     # NOTE: MacOS can only be build on a MacOS machine!
@@ -96,12 +96,9 @@ elif "android" in platform:
     env.Append(LIBS=["tls", "ssl", "crypto", "vpx", "aom"])
     env.Append(LIBS=["z", "m", "log"])
 elif "web" in platform:
-    web_bin_path = libpath
-    web_include_path = f"{web_bin_path}/include"
-
     env.Append(
-        CPPPATH=[web_include_path],
-        LIBPATH=[web_bin_path],
+        CPPPATH=["ffmpeg/bin/include"],
+        LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
         LIBS=LIBS_COMMON,
         CCFLAGS=["-pthread"],
         LINKFLAGS=[
