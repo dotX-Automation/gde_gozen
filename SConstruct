@@ -5,10 +5,12 @@ import platform as os_platform
 
 LIBS_COMMON = ["avformat", "avcodec", "swscale", "swresample", "avutil"]
 BIN_DIR = "addons/gde_gozen/bin"
+# Install prefix of FFmpeg and the libraries it links, which build.py fills.
+PREFIX = "build/install"
 
 march_flags = {"x86_64": "x86-64", "arm64": "armv8-a"}
 
-env = SConscript("godot_cpp/SConstruct")
+env = SConscript("thirdparty/godot_cpp/SConstruct")
 env.Append(CPPPATH=["src"])
 env_suffix = env["suffix"]
 env_shlibsuffix = env["SHLIBSUFFIX"]
@@ -23,7 +25,7 @@ libpath = f"{BIN_DIR}/libgozen{env_suffix}{env_shlibsuffix}"
 if "linux" in platform:
     # Tools of the buildroot SDK that build.py installs: GCC 15.2 against glibc 2.34.
     triple = ("aarch64" if arch == "arm64" else "x86_64") + "-godot-linux-gnu"
-    toolchain = f"buildroot/{triple}_sdk-buildroot/bin/{triple}-"
+    toolchain = f"build/buildroot/{triple}_sdk-buildroot/bin/{triple}-"
     env["CC"] = toolchain + "gcc"
     env["CXX"] = toolchain + "g++"
     env["LINK"] = toolchain + "g++"
@@ -33,8 +35,8 @@ if "linux" in platform:
     env.Append(
         LINKFLAGS=["-static-libstdc++", "-Wl,--no-undefined", "-Wl,-Bsymbolic"],
         CCFLAGS=[f"-march={march_flags[arch]}"],
-        CPPFLAGS=["-Iffmpeg/bin", "-Iffmpeg/bin/include"],
-        LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
+        CPPFLAGS=[f"-I{PREFIX}", f"-I{PREFIX}/include"],
+        LIBPATH=[f"{PREFIX}/lib", f"{PREFIX}/lib64"],
         LIBS=LIBS_COMMON,
     )
     env.Append(LIBS=["tls", "ssl", "crypto", "vpx", "aom"])
@@ -45,8 +47,8 @@ elif "windows" in platform:
 
     env.Append(LIBS=["vpx", "aom"])
     env.Append(
-        CPPPATH=["ffmpeg/bin/include"],
-        LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
+        CPPPATH=[f"{PREFIX}/include"],
+        LIBPATH=[f"{PREFIX}/lib", f"{PREFIX}/lib64"],
         LIBS=["ws2_32", "bcrypt", "ncrypt", "crypt32", "secur32", "shlwapi", "mfuuid", "strmiids", "ole32", "z"],
     )
 elif "macos" in platform:
@@ -57,10 +59,10 @@ elif "macos" in platform:
         env.Append(CCFLAGS=["-arch", "arm64"], LINKFLAGS=["-arch", "arm64"])
 
     env.Append(
-        CPPPATH=["ffmpeg/bin/include"],
+        CPPPATH=[f"{PREFIX}/include"],
         LIBPATH=[
-            "ffmpeg/bin/lib",
-            "ffmpeg/bin/lib64",
+            f"{PREFIX}/lib",
+            f"{PREFIX}/lib64",
             "/usr/local/lib",
             "/opt/homebrew/lib",
         ],
@@ -91,8 +93,8 @@ elif "android" in platform:
 
     env.Append(
         LINKFLAGS=["-static-libstdc++", "-Wl,--no-undefined", "-Wl,-Bsymbolic"],
-        CPPFLAGS=["-Iffmpeg/bin", "-Iffmpeg/bin/include"],
-        LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
+        CPPFLAGS=[f"-I{PREFIX}", f"-I{PREFIX}/include"],
+        LIBPATH=[f"{PREFIX}/lib", f"{PREFIX}/lib64"],
         LIBS=LIBS_COMMON,
     )
 
@@ -100,8 +102,8 @@ elif "android" in platform:
     env.Append(LIBS=["z", "m", "log", "mediandk", "android"])
 elif "web" in platform:
     env.Append(
-        CPPPATH=["ffmpeg/bin/include"],
-        LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
+        CPPPATH=[f"{PREFIX}/include"],
+        LIBPATH=[f"{PREFIX}/lib", f"{PREFIX}/lib64"],
         LIBS=LIBS_COMMON,
         CCFLAGS=["-pthread"],
         LINKFLAGS=[
@@ -117,7 +119,9 @@ else:
     print(f"Warning: Unsupported platform '{platform}' in SConstruct.")
 
 
-# Godot compiling stuff
-src = Glob("src/*.cpp")
+# Godot compiling stuff, the object files and the SCons database under build/
+SConsignFile("build/.sconsign")
+VariantDir("build/obj", "src", duplicate=0)
+src = Glob("build/obj/*.cpp")
 sharedlib = env.SharedLibrary(libpath, src)
 Default(sharedlib)

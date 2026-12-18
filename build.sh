@@ -9,7 +9,7 @@
 # sudo apt install scons cmake make pkg-config yasm nasm mingw-w64 libz-mingw-w64-dev
 #
 # The Linux targets build with Godot's buildroot SDKs (GCC 15.2, glibc 2.34), which build.py downloads
-# into buildroot/ on first use (about 300 MB).
+# into build/buildroot/ on first use (about 300 MB). Every generated file lands in build/.
 #
 # The Android targets need the Android NDK 28.1.13356709 (the godot-cpp default) in ~/.android-sdk/ndk/,
 # for example with sdkmanager "ndk;28.1.13356709" from the SDK command-line tools.
@@ -87,8 +87,3 @@ printf "4\n2\n1\n1\n1\n" | python3 build.py
 
 # Android armv7a Release
 printf "4\n2\n2\n1\n1\n" | python3 build.py
-
-# ==== CLEAN ====
-
-# Remove the SCons object files left in src/.
-find src -name "*.os" -type f -delete

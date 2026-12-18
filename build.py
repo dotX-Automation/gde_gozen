@@ -26,8 +26,17 @@ import hashlib
 
 
 THREADS: int = os.cpu_count() or 4
-# ffmpeg/bin holds a single target at a time; this records which one it was built for.
-FFMPEG_TARGET_STAMP: str = "./ffmpeg/bin/.gozen_target"
+
+# Submodule sources.
+THIRDPARTY: str = os.path.abspath("./thirdparty")
+# Every generated file: the downloaded SDKs and sources, the out-of-tree builds and the install prefix.
+BUILD: str = os.path.abspath("./build")
+# Install prefix of FFmpeg and the libraries it links, holding a single target at a time.
+PREFIX: str = f"{BUILD}/install"
+# Records which target PREFIX was built for.
+FFMPEG_TARGET_STAMP: str = f"{PREFIX}/.gozen_target"
+# Out-of-tree FFmpeg build directory.
+FFMPEG_BUILD: str = f"{BUILD}/ffmpeg"
 
 # Target Godot API passed to godot-cpp as `api_version` (required, no default).
 # Must match `compatibility_minimum` in addons/gde_gozen/gozen.gdextension.
@@ -160,15 +169,16 @@ def get_ndk_host_tag() -> str:
 
 def linux_toolchain(arch: str) -> str:
     # Returns the tool prefix of the buildroot SDK of arch, such as <sdk>/bin/x86_64-godot-linux-gnu-, after
-    # downloading, verifying, extracting and relocating the SDK into buildroot/ when its stamp is missing.
+    # downloading, verifying, extracting and relocating the SDK into build/buildroot/ when its stamp is missing.
     triple = f"{'aarch64' if arch == ARCH_ARM64 else 'x86_64'}-godot-linux-gnu"
-    sdk = os.path.abspath(f"./buildroot/{triple}_sdk-buildroot")
+    sdk_dir = f"{BUILD}/buildroot"
+    sdk = f"{sdk_dir}/{triple}_sdk-buildroot"
     stamp = f"{sdk}/.gozen_relocated"
 
     if not os.path.exists(stamp):
         tar_path = f"{sdk}.tar.bz2"
         if not os.path.exists(tar_path):
-            os.makedirs("./buildroot", exist_ok=True)
+            os.makedirs(sdk_dir, exist_ok=True)
             url = f"https://github.com/godotengine/buildroot/releases/download/{BUILDROOT_RELEASE}/{triple}_sdk-buildroot.tar.bz2"
             print(f"Downloading {url} ...")
             urllib.request.urlretrieve(url, f"{tar_path}.part")
@@ -180,7 +190,7 @@ def linux_toolchain(arch: str) -> str:
             _fail(f"{tar_path} does not match its SHA-256, removed it: run the build again")
         print(f"Extracting {tar_path} ...")
         shutil.rmtree(sdk, ignore_errors=True)
-        subprocess.run(["tar", "-xjf", tar_path, "-C", "./buildroot"], check=True)
+        subprocess.run(["tar", "-xjf", tar_path, "-C", sdk_dir], check=True)
         subprocess.run([f"{sdk}/relocate-sdk.sh"], check=True)
         open(stamp, "w").close()
 
@@ -188,19 +198,21 @@ def linux_toolchain(arch: str) -> str:
 
 
 def compile_libvpx(platform: str, arch: str) -> None:
-    if not os.path.exists("./libvpx"):
-        print("Error: libvpx directory not found! Please clone it into ./libvpx")
-        print("Run: git clone https://chromium.googlesource.com/webm/libvpx")
+    source_dir = f"{THIRDPARTY}/libvpx"
+    if not os.path.exists(f"{source_dir}/configure"):
+        print("Error: thirdparty/libvpx not found! Run: git submodule update --init --recursive")
         sys.exit(1)
 
     print(f"Configuring libvpx for {platform} ({arch}) ...")
-    prefix = os.path.abspath("./ffmpeg/bin")
-    os.makedirs(prefix, exist_ok=True)
+    build_dir = f"{BUILD}/libvpx"
+    shutil.rmtree(build_dir, ignore_errors=True)
+    os.makedirs(build_dir)
+    os.makedirs(PREFIX, exist_ok=True)
 
     env = os.environ.copy()
     cmd = [
-        "./configure",
-        f"--prefix={prefix}",
+        f"{source_dir}/configure",
+        f"--prefix={PREFIX}",
         "--disable-examples",
         "--disable-unit-tests",
         "--disable-tools",
@@ -244,11 +256,9 @@ def compile_libvpx(platform: str, arch: str) -> None:
 
     if target:
         cmd.append(f"--target={target}")
-    if os.path.exists("./libvpx/Makefile"):
-        subprocess.run(["make", "clean"], cwd="./libvpx/")
 
     print(f"Running libvpx configure: {' '.join(cmd)}")
-    if subprocess.run(cmd, cwd="./libvpx/", env=env).returncode != 0:
+    if subprocess.run(cmd, cwd=build_dir, env=env).returncode != 0:
         print("Error: libvpx configure failed!")
         sys.exit(1)
 
@@ -262,25 +272,24 @@ def compile_libvpx(platform: str, arch: str) -> None:
         ["emmake", "make", "install"] if platform == OS_WEB else ["make", "install"]
     )
 
-    if subprocess.run(make_cmd, cwd="./libvpx/", env=env).returncode != 0:
+    if subprocess.run(make_cmd, cwd=build_dir, env=env).returncode != 0:
         print("Error: libvpx compile failed!")
         sys.exit(1)
 
-    if subprocess.run(install_cmd, cwd="./libvpx/", env=env).returncode != 0:
+    if subprocess.run(install_cmd, cwd=build_dir, env=env).returncode != 0:
         print("Error: libvpx install failed!")
         sys.exit(1)
     print("libvpx compilation finished!")
 
 
 def compile_libaom(platform: str, arch: str) -> None:
-    if not os.path.exists("./libaom"):
-        print("Error: libaom directory not found!")
-        print("Run: git clone https://aomedia.googlesource.com/aom libaom")
+    source_dir = f"{THIRDPARTY}/libaom"
+    if not os.path.exists(f"{source_dir}/CMakeLists.txt"):
+        print("Error: thirdparty/libaom not found! Run: git submodule update --init --recursive")
         sys.exit(1)
 
     print(f"Configuring libaom for {platform} ({arch}) ...")
-    prefix = os.path.abspath("./ffmpeg/bin")
-    build_dir = "./libaom/build"
+    build_dir = f"{BUILD}/libaom"
 
     # Starts empty for every target: CMake never regenerates an existing aom.pc.
     shutil.rmtree(build_dir, ignore_errors=True)
@@ -288,8 +297,8 @@ def compile_libaom(platform: str, arch: str) -> None:
 
     cmd = [
         "cmake",
-        "..",
-        f"-DCMAKE_INSTALL_PREFIX={prefix}",
+        source_dir,
+        f"-DCMAKE_INSTALL_PREFIX={PREFIX}",
         "-DBUILD_SHARED_LIBS=OFF",
         "-DENABLE_TESTS=OFF",
         "-DENABLE_TOOLS=OFF",
@@ -310,7 +319,7 @@ def compile_libaom(platform: str, arch: str) -> None:
             "x86-mingw-gcc.cmake" if arch == ARCH_X86_32 else "x86_64-mingw-gcc.cmake"
         )
         cmd += [
-            f"-DCMAKE_TOOLCHAIN_FILE={os.path.abspath(f'./libaom/cmake/toolchains/{aom_toolchain}')}",
+            f"-DCMAKE_TOOLCHAIN_FILE={source_dir}/cmake/toolchains/{aom_toolchain}",
             "-DCMAKE_SYSTEM_NAME=Windows",
         ]
     elif platform == OS_MACOS:
@@ -351,12 +360,13 @@ def compile_libaom(platform: str, arch: str) -> None:
 
 def compile_libressl(platform: str, arch: str) -> None:
     libressl_version = "4.4.1"
-    libressl_dir = f"libressl-{libressl_version}"
+    libressl_dir = f"{BUILD}/libressl-{libressl_version}"
     tar_name = f"{libressl_dir}.tar.gz"
 
     if not os.path.exists(libressl_dir):
         print(f"Downloading LibreSSL v{libressl_version}...")
-        url = f"https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/{tar_name}"
+        os.makedirs(BUILD, exist_ok=True)
+        url = f"https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/{os.path.basename(tar_name)}"
         try:
             urllib.request.urlretrieve(url, tar_name)
         except Exception as e:
@@ -366,13 +376,12 @@ def compile_libressl(platform: str, arch: str) -> None:
         print("Extracting LibreSSL...")
         with tarfile.open(tar_name, "r:gz") as tar:
             if hasattr(tarfile, "data_filter"):
-                tar.extractall(filter="data")
+                tar.extractall(BUILD, filter="data")
             else:
-                tar.extractall()
+                tar.extractall(BUILD)
 
     print(f"Configuring libressl for {platform} ({arch}) ...")
-    prefix = os.path.abspath("./ffmpeg/bin")
-    build_dir = f"./{libressl_dir}/build"
+    build_dir = f"{libressl_dir}/build"
 
     cache_file = os.path.join(build_dir, "CMakeCache.txt")
     cmake_files_dir = os.path.join(build_dir, "CMakeFiles")
@@ -386,7 +395,7 @@ def compile_libressl(platform: str, arch: str) -> None:
     cmd = [
         "cmake",
         "..",
-        f"-DCMAKE_INSTALL_PREFIX={prefix}",
+        f"-DCMAKE_INSTALL_PREFIX={PREFIX}",
         "-DBUILD_SHARED_LIBS=OFF",
         "-DLIBRESSL_APPS=OFF",
         "-DLIBRESSL_TESTS=OFF",
@@ -424,32 +433,30 @@ def compile_libressl(platform: str, arch: str) -> None:
 
 
 def install_ffnvcodec() -> None:
-    # Installs the NVDEC headers and their ffnvcodec.pc into ffmpeg/bin. FFmpeg loads the driver at runtime.
-    prefix_bin = os.path.abspath("./ffmpeg/bin")
-    subprocess.run(["make", "install", f"PREFIX={prefix_bin}"], cwd="./nv-codec-headers", check=True)
+    # Installs the NVDEC headers and their ffnvcodec.pc into PREFIX. FFmpeg loads the driver at runtime.
+    subprocess.run(["make", "install", f"PREFIX={PREFIX}"], cwd=f"{THIRDPARTY}/nv-codec-headers", check=True)
 
 
 def install_va_loader(toolchain: str) -> None:
     # Installs the libva headers, va_loader as libgozen_va.a and the libva and libva-drm pkg-config files
-    # naming it into ffmpeg/bin. FFmpeg's VAAPI then loads the system libva at runtime.
-    prefix_bin = os.path.abspath("./ffmpeg/bin")
-    include_dir = f"{prefix_bin}/include/va"
-    lib_dir = f"{prefix_bin}/lib"
+    # naming it into PREFIX. FFmpeg's VAAPI then loads the system libva at runtime.
+    include_dir = f"{PREFIX}/include/va"
+    lib_dir = f"{PREFIX}/lib"
     os.makedirs(include_dir, exist_ok=True)
     os.makedirs(f"{lib_dir}/pkgconfig", exist_ok=True)
 
-    for header in os.listdir("./libva/va"):
+    for header in os.listdir(f"{THIRDPARTY}/libva/va"):
         if header.endswith(".h"):
-            shutil.copy2(f"./libva/va/{header}", include_dir)
-    shutil.copy2("./libva/va/drm/va_drm.h", include_dir)
+            shutil.copy2(f"{THIRDPARTY}/libva/va/{header}", include_dir)
+    shutil.copy2(f"{THIRDPARTY}/libva/va/drm/va_drm.h", include_dir)
 
-    with open("./libva/meson.build") as f:
+    with open(f"{THIRDPARTY}/libva/meson.build") as f:
         meson = f.read()
     major, minor, micro = (
         re.search(rf"va_api_{part}_version = (\d+)", meson).group(1) for part in ("major", "minor", "micro")
     )
     version = f"{major}.{minor}.{micro}"
-    with open("./libva/va/va_version.h.in") as f:
+    with open(f"{THIRDPARTY}/libva/va/va_version.h.in") as f:
         template = f.read()
     for key, value in (("MAJOR", major), ("MINOR", minor), ("MICRO", micro), ("", version)):
         template = template.replace(f"@VA_API_{key}_VERSION@" if key else "@VA_API_VERSION@", value)
@@ -458,7 +465,7 @@ def install_va_loader(toolchain: str) -> None:
 
     obj = f"{lib_dir}/va_loader.o"
     subprocess.run(
-        [f"{toolchain}gcc", "-O2", "-fPIC", "-fvisibility=hidden", f"-I{prefix_bin}/include", "-c", "./va_loader/va_loader.c", "-o", obj],
+        [f"{toolchain}gcc", "-O2", "-fPIC", "-fvisibility=hidden", f"-I{PREFIX}/include", "-c", "./va_loader/va_loader.c", "-o", obj],
         check=True,
     )
     subprocess.run([f"{toolchain}ar", "rcs", f"{lib_dir}/libgozen_va.a", obj], check=True)
@@ -467,17 +474,17 @@ def install_va_loader(toolchain: str) -> None:
     for name, libs in (("libva", "-L${libdir} -lgozen_va -ldl -lpthread"), ("libva-drm", "")):
         with open(f"{lib_dir}/pkgconfig/{name}.pc", "w") as f:
             f.write(
-                f"prefix={prefix_bin}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\n\n"
+                f"prefix={PREFIX}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\n\n"
                 f"Name: {name}\nDescription: GDE GoZen loader of the system {name}\nVersion: {version}\n"
                 f"Requires: {'libva' if name == 'libva-drm' else ''}\nLibs: {libs}\nCflags: -I${{includedir}}\n"
             )
 
 
 def compile_ffmpeg(platform: str, arch: str) -> None:
-    if os.path.exists("./ffmpeg/ffbuild/config.mak"):
-        print("Cleaning FFmpeg...")
-        subprocess.run(["make", "distclean"], cwd="./ffmpeg/")
-        subprocess.run(["rm", "-rf", "bin"], cwd="./ffmpeg/")
+    # Starts from an empty install prefix and FFmpeg build directory for every target.
+    print("Cleaning FFmpeg...")
+    shutil.rmtree(PREFIX, ignore_errors=True)
+    shutil.rmtree(FFMPEG_BUILD, ignore_errors=True)
 
     if platform == OS_LINUX:
         compile_ffmpeg_linux(arch)
@@ -490,15 +497,15 @@ def compile_ffmpeg(platform: str, arch: str) -> None:
     elif platform == OS_WEB:
         compile_ffmpeg_web(arch)
 
-    # Every compile_ffmpeg_* exits on failure, so reaching here means ffmpeg/bin is valid for this target.
+    # Every compile_ffmpeg_* exits on failure, so reaching here means PREFIX is valid for this target.
     with open(FFMPEG_TARGET_STAMP, "w") as f:
         f.write(f"{platform}.{arch}")
 
 
 def compile_ffmpeg_linux(arch: str) -> None:
+    os.makedirs(FFMPEG_BUILD, exist_ok=True)
     print("Configuring FFmpeg for Linux ...")
-    prefix_bin = os.path.abspath("./ffmpeg/bin")
-    os.environ["PKG_CONFIG_LIBDIR"] = f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig"
+    os.environ["PKG_CONFIG_LIBDIR"] = f"{PREFIX}/lib/pkgconfig:{PREFIX}/lib64/pkgconfig"
     os.environ["PKG_CONFIG_PATH"] = os.environ["PKG_CONFIG_LIBDIR"]
     toolchain = linux_toolchain(arch)
     compile_libvpx(OS_LINUX, arch)
@@ -506,10 +513,10 @@ def compile_ffmpeg_linux(arch: str) -> None:
     compile_libressl(OS_LINUX, arch)
     install_ffnvcodec()
     install_va_loader(toolchain)
-    shutil.copytree("./vulkan-headers/include", f"{prefix_bin}/include", dirs_exist_ok=True)
+    shutil.copytree(f"{THIRDPARTY}/vulkan-headers/include", f"{PREFIX}/include", dirs_exist_ok=True)
     cmd = [
-        "./configure",
-        "--prefix=./bin",
+        f"{THIRDPARTY}/ffmpeg/configure",
+        f"--prefix={PREFIX}",
         "--disable-shared",
         "--enable-static",
         "--enable-pic",
@@ -521,7 +528,7 @@ def compile_ffmpeg_linux(arch: str) -> None:
         "--quiet",
         "--enable-pthreads",
         "--pkg-config-flags=--static",
-        f"--extra-cflags=-fPIC -I{prefix_bin}/include",
+        f"--extra-cflags=-fPIC -I{PREFIX}/include",
         "--enable-libvpx",
         "--enable-libtls",
         "--enable-vulkan",
@@ -531,22 +538,22 @@ def compile_ffmpeg_linux(arch: str) -> None:
     cmd += DISABLED_MODULES
     cmd += ["--enable-vaapi"]
 
-    if subprocess.run(cmd, cwd="./ffmpeg/").returncode != 0:
+    if subprocess.run(cmd, cwd=FFMPEG_BUILD).returncode != 0:
         print("Error: FFmpeg failed!")
 
     print("Compiling FFmpeg for Linux ...")
     if (
-        subprocess.run(["make", f"-j{THREADS}"], cwd="./ffmpeg/", check=True).returncode
+        subprocess.run(["make", f"-j{THREADS}"], cwd=FFMPEG_BUILD, check=True).returncode
         != 0
     ):
         print("Error: FFmpeg failed!")
         sys.exit(1)
-    if subprocess.run(["make", "install"], cwd="./ffmpeg/", check=True).returncode != 0:
+    if subprocess.run(["make", "install"], cwd=FFMPEG_BUILD, check=True).returncode != 0:
         print("Error: FFmpeg failed!")
         sys.exit(1)
 
     print(
-        "Copying static external libraries to ffmpeg/bin/lib to force static linking..."
+        "Copying static external libraries to build/install/lib to force static linking..."
     )
     libs_to_static = ["vpx", "aom"]
     for lib in libs_to_static:
@@ -556,7 +563,7 @@ def compile_ffmpeg_linux(arch: str) -> None:
             ).strip()
             if libdir:
                 lib_a = os.path.join(libdir, f"lib{lib}.a")
-                dst = os.path.abspath("./ffmpeg/bin/lib/")
+                dst = f"{PREFIX}/lib"
                 if os.path.exists(lib_a):
                     if os.path.abspath(lib_a) != os.path.abspath(
                         os.path.join(dst, f"lib{lib}.a")
@@ -576,24 +583,24 @@ def compile_ffmpeg_linux(arch: str) -> None:
 
 
 def compile_ffmpeg_windows(arch: str) -> None:
+    os.makedirs(FFMPEG_BUILD, exist_ok=True)
     print(f"Configuring FFmpeg for Windows ({arch}) ...")
     toolchain = "i686" if arch == ARCH_X86_32 else "x86_64"
     ffmpeg_arch = "x86" if arch == ARCH_X86_32 else "x86_64"
-    prefix_bin = os.path.abspath("./ffmpeg/bin")
     os.environ["PKG_CONFIG_LIBDIR"] = (
-        f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig:/usr/{toolchain}-w64-mingw32/lib/pkgconfig"
+        f"{PREFIX}/lib/pkgconfig:{PREFIX}/lib64/pkgconfig:/usr/{toolchain}-w64-mingw32/lib/pkgconfig"
     )
     os.environ["PKG_CONFIG_PATH"] = (
-        f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig:/usr/{toolchain}-w64-mingw32/lib/pkgconfig"
+        f"{PREFIX}/lib/pkgconfig:{PREFIX}/lib64/pkgconfig:/usr/{toolchain}-w64-mingw32/lib/pkgconfig"
     )
     compile_libvpx(OS_WINDOWS, arch)
     compile_libaom(OS_WINDOWS, arch)
     install_ffnvcodec()
 
     cmd = [
-        "./configure",
+        f"{THIRDPARTY}/ffmpeg/configure",
         "--pkg-config=pkg-config",
-        "--prefix=./bin",
+        f"--prefix={PREFIX}",
         "--disable-shared",
         "--enable-static",
         "--enable-pic",
@@ -616,15 +623,15 @@ def compile_ffmpeg_windows(arch: str) -> None:
     cmd += ENABLED_MODULES
     cmd += DISABLED_MODULES
 
-    result = subprocess.run(cmd, cwd="./ffmpeg/")
+    result = subprocess.run(cmd, cwd=FFMPEG_BUILD)
     if result.returncode != 0:
         print("Error: FFmpeg failed!")
 
     print("Compiling FFmpeg for Windows ...")
-    if subprocess.run(["make", f"-j{THREADS}"], cwd="./ffmpeg/").returncode != 0:
+    if subprocess.run(["make", f"-j{THREADS}"], cwd=FFMPEG_BUILD).returncode != 0:
         print("Error: FFmpeg failed!")
         sys.exit(1)
-    if subprocess.run(["make", "install"], cwd="./ffmpeg/").returncode != 0:
+    if subprocess.run(["make", "install"], cwd=FFMPEG_BUILD).returncode != 0:
         print("Error: FFmpeg failed!")
         sys.exit(1)
 
@@ -632,17 +639,17 @@ def compile_ffmpeg_windows(arch: str) -> None:
 
 
 def compile_ffmpeg_macos(arch: str) -> None:
+    os.makedirs(FFMPEG_BUILD, exist_ok=True)
     print("Configuring FFmpeg for MacOS ...")
-    prefix_bin = os.path.abspath("./ffmpeg/bin")
     os.environ["PKG_CONFIG_PATH"] = (
-        f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig:"
+        f"{PREFIX}/lib/pkgconfig:{PREFIX}/lib64/pkgconfig:"
         + os.environ.get("PKG_CONFIG_PATH", "")
     )
     compile_libvpx(OS_MACOS, arch)
     compile_libaom(OS_MACOS, arch)
     cmd = [
-        "./configure",
-        "--prefix=./bin",
+        f"{THIRDPARTY}/ffmpeg/configure",
+        f"--prefix={PREFIX}",
         "--disable-shared",
         "--enable-static",
         "--enable-pic",
@@ -660,23 +667,23 @@ def compile_ffmpeg_macos(arch: str) -> None:
     cmd += DISABLED_MODULES
     cmd += HWACCELS_DISABLED
 
-    result = subprocess.run(cmd, cwd="./ffmpeg/")
+    result = subprocess.run(cmd, cwd=FFMPEG_BUILD)
     if result.returncode != 0:
         print("Error: FFmpeg failed!")
 
     print("Compiling FFmpeg for MacOS ...")
     if (
-        subprocess.run(["make", f"-j{THREADS}"], cwd="./ffmpeg/", check=True).returncode
+        subprocess.run(["make", f"-j{THREADS}"], cwd=FFMPEG_BUILD, check=True).returncode
         != 0
     ):
         print("Error: FFmpeg failed!")
         sys.exit(1)
-    if subprocess.run(["make", "install"], cwd="./ffmpeg/", check=True).returncode != 0:
+    if subprocess.run(["make", "install"], cwd=FFMPEG_BUILD, check=True).returncode != 0:
         print("Error: FFmpeg failed!")
         sys.exit(1)
 
     print(
-        "Copying static external libraries to ffmpeg/bin/lib to force static linking..."
+        "Copying static external libraries to build/install/lib to force static linking..."
     )
     libs_to_static = ["vpx", "aom"]
     for lib in libs_to_static:
@@ -686,7 +693,7 @@ def compile_ffmpeg_macos(arch: str) -> None:
             ).strip()
             if libdir:
                 lib_a = os.path.join(libdir, f"lib{lib}.a")
-                dst = os.path.abspath("./ffmpeg/bin/lib/")
+                dst = f"{PREFIX}/lib"
                 if os.path.exists(lib_a):
                     if os.path.abspath(lib_a) != os.path.abspath(
                         os.path.join(dst, f"lib{lib}.a")
@@ -706,6 +713,7 @@ def compile_ffmpeg_macos(arch: str) -> None:
 
 
 def compile_ffmpeg_android(arch: str) -> None:
+    os.makedirs(FFMPEG_BUILD, exist_ok=True)
     print("Configuring FFmpeg for Android ...")
     ndk = os.getenv("ANDROID_NDK_ROOT")
 
@@ -738,8 +746,7 @@ def compile_ffmpeg_android(arch: str) -> None:
     cxx: str = f"{toolchain_bin}/{target_arch}{ANDROID_API_LEVEL}-clangxx"
     strip_tool: str = f"{toolchain_bin}/llvm-strip"
 
-    prefix_bin = os.path.abspath("./ffmpeg/bin")
-    pkg_config_dirs = f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig"
+    pkg_config_dirs = f"{PREFIX}/lib/pkgconfig:{PREFIX}/lib64/pkgconfig"
     os.environ["PKG_CONFIG_LIBDIR"] = pkg_config_dirs
     os.environ["PKG_CONFIG_PATH"] = pkg_config_dirs
     os.environ.pop("PKG_CONFIG_SYSROOT_DIR", None)
@@ -748,8 +755,8 @@ def compile_ffmpeg_android(arch: str) -> None:
     compile_libaom(OS_ANDROID, arch)
     compile_libressl(OS_ANDROID, arch)
     cmd = [
-        "./configure",
-        "--prefix=./bin",
+        f"{THIRDPARTY}/ffmpeg/configure",
+        f"--prefix={PREFIX}",
         "--pkg-config-flags=--static",
         "--disable-shared",
         "--enable-static",
@@ -787,18 +794,18 @@ def compile_ffmpeg_android(arch: str) -> None:
     cmd += ENABLED_MODULES
     cmd += DISABLED_MODULES
 
-    result = subprocess.run(cmd, cwd="./ffmpeg/")
+    result = subprocess.run(cmd, cwd=FFMPEG_BUILD)
     if result.returncode != 0:
         print("Error: FFmpeg failed!")
 
     print("Compiling FFmpeg for Android ...")
     if (
-        subprocess.run(["make", f"-j{THREADS}"], cwd="./ffmpeg/", check=True).returncode
+        subprocess.run(["make", f"-j{THREADS}"], cwd=FFMPEG_BUILD, check=True).returncode
         != 0
     ):
         print("Error: FFmpeg failed!")
         sys.exit(1)
-    if subprocess.run(["make", "install"], cwd="./ffmpeg/", check=True).returncode != 0:
+    if subprocess.run(["make", "install"], cwd=FFMPEG_BUILD, check=True).returncode != 0:
         print("Error: FFmpeg failed!")
         sys.exit(1)
 
@@ -807,11 +814,12 @@ def compile_ffmpeg_android(arch: str) -> None:
 
 def activate_emsdk() -> None:
     print("Install/activate emsdk ...")
-    subprocess.run(["emsdk/emsdk", "install", EMSCRIPTEN_VERSION], check=True)
-    subprocess.run(["emsdk/emsdk", "activate", EMSCRIPTEN_VERSION], check=True)
+    emsdk = f"{THIRDPARTY}/emsdk"
+    subprocess.run([f"{emsdk}/emsdk", "install", EMSCRIPTEN_VERSION], check=True)
+    subprocess.run([f"{emsdk}/emsdk", "activate", EMSCRIPTEN_VERSION], check=True)
 
     emsdk_output = subprocess.check_output(
-        ["bash", "-c", "source ./emsdk/emsdk_env.sh && env"], text=True
+        ["bash", "-c", f"source {emsdk}/emsdk_env.sh && env"], text=True
     )
 
     for line in emsdk_output.splitlines():
@@ -820,10 +828,10 @@ def activate_emsdk() -> None:
 
 
 def compile_ffmpeg_web(arch: str) -> None:
+    os.makedirs(FFMPEG_BUILD, exist_ok=True)
     # NOTE: No C# support yet for web builds.
-    prefix_bin = os.path.abspath("./ffmpeg/bin")
     # emconfigure replaces PKG_CONFIG_PATH with EM_PKG_CONFIG_PATH.
-    os.environ["EM_PKG_CONFIG_PATH"] = f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig"
+    os.environ["EM_PKG_CONFIG_PATH"] = f"{PREFIX}/lib/pkgconfig:{PREFIX}/lib64/pkgconfig"
     compile_libvpx(OS_WEB, arch)
     compile_libaom(OS_WEB, arch)
     compile_libressl(OS_WEB, arch)
@@ -832,7 +840,7 @@ def compile_ffmpeg_web(arch: str) -> None:
 
     cmd = [
         "emconfigure",
-        "./configure",
+        f"{THIRDPARTY}/ffmpeg/configure",
         "--cc=emcc",
         "--cxx=em++",
         "--ar=emar",
@@ -840,7 +848,7 @@ def compile_ffmpeg_web(arch: str) -> None:
         "--nm=emnm",
         "--enable-static",
         "--disable-shared",
-        "--prefix=./bin",
+        f"--prefix={PREFIX}",
         "--pkg-config-flags=--static",
         "--enable-cross-compile",
         "--target-os=none",
@@ -892,7 +900,7 @@ def compile_ffmpeg_web(arch: str) -> None:
     cmd += HWACCELS_DISABLED
 
     print(f"Running cmd: {cmd}")
-    result = subprocess.run(cmd, cwd="./ffmpeg/", check=True)
+    result = subprocess.run(cmd, cwd=FFMPEG_BUILD, check=True)
     if result.returncode != 0:
         print("Error: FFmpeg configure failed for Emscripten!")
         sys.exit(1)
@@ -900,7 +908,7 @@ def compile_ffmpeg_web(arch: str) -> None:
     print("Compiling FFmpeg for Web (using emmake)...")
     if (
         subprocess.run(
-            ["emmake", "make", f"-j{THREADS}"], cwd="./ffmpeg/", check=True
+            ["emmake", "make", f"-j{THREADS}"], cwd=FFMPEG_BUILD, check=True
         ).returncode
         != 0
     ):
@@ -908,7 +916,7 @@ def compile_ffmpeg_web(arch: str) -> None:
         sys.exit(1)
     if (
         subprocess.run(
-            ["emmake", "make", "install"], cwd="./ffmpeg/", check=True
+            ["emmake", "make", "install"], cwd=FFMPEG_BUILD, check=True
         ).returncode
         != 0
     ):
@@ -993,7 +1001,7 @@ def main():
         with open(FFMPEG_TARGET_STAMP) as f:
             built_for = f.read().strip()
         if built_for != f"{platform}.{arch}":
-            _fail(f"ffmpeg/bin was built for {built_for}, not {platform}.{arch}; recompile FFmpeg")
+            _fail(f"build/install was built for {built_for}, not {platform}.{arch}; recompile FFmpeg")
 
 
     if platform == OS_LINUX:

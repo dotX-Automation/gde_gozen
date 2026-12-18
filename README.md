@@ -22,12 +22,20 @@ The addon is `addons/gde_gozen/`, with the compiled libraries in its `bin/` fold
 
 Hardware decoding is verified bit-exact against software on NVIDIA, Intel and AMD GPUs under Linux and Windows x86_64, and on a Snapdragon 8 Gen 2 phone. The 32-bit Windows build is untested, the macOS libraries are not built (they need a Mac), and the web build has never run in a browser.
 
+> **Note:** The web build does not cover the main use case, since a browser cannot open RTSP connections. In the browser:
+>
+> - RTSP and HTTPS are not compiled in, and plain HTTP goes through Emscripten's emulation of network sockets over WebSocket, which an ordinary HTTP server is not expected to answer (untested).
+> - Media comes only from `res://` and `user://`, each file read whole into memory.
+> - Decoding is software only, without FFmpeg's assembly, for H.264, VP9 (without alpha) and GIF video and AAC, Opus and 16-bit PCM audio, in MP4/MOV, Matroska/WebM, AAC and image sequence files.
+> - Audio playback is untested (the upstream web build had none).
+
 ## Requirements
 
 - Godot 4.8 or later.
 - Linux: glibc 2.34 or later. Hardware decoding needs an NVIDIA driver 530.41 or later for NVDEC, the system libva 2 with the GPU's VAAPI driver (`intel-media-va-driver` for Intel, Mesa for AMD), or a Vulkan driver with video decoding.
 - Windows: an NVIDIA driver 531.61 or later for NVDEC, and an interactive desktop session for DXVA2.
 - Android: API 24 or later.
+- Web: an export with extension and thread support (Godot's `web_dlink` templates), served with the cross-origin isolation headers browsers require for threads.
 
 Every GPU driver is loaded at run time: a host without one decodes in software, and nothing is logged.
 
@@ -65,7 +73,7 @@ player.reselect_video_decoder()
 
 ## Building
 
-The build runs on a Linux x86_64 host (last run on Ubuntu 26.04) with Python 3.10 or later, and cross-compiles FFmpeg and the extension for each target. The Linux targets use Godot's buildroot SDK, which `build.py` downloads into `buildroot/` on first use (about 300 MB).
+The build runs on a Linux x86_64 host (last run on Ubuntu 26.04) with Python 3.10 or later, and cross-compiles FFmpeg and the extension for each target. The Linux targets use Godot's buildroot SDK, which `build.py` downloads into `build/buildroot/` on first use (about 300 MB).
 
 ```bash
 git submodule update --init --recursive
@@ -74,7 +82,7 @@ python3 build.py   # One target, chosen interactively.
 ./build.sh         # Every target except macOS and web.
 ```
 
-The Android targets need the Android NDK `28.1.13356709` in `~/.android-sdk/ndk/`, as the top of `build.sh` describes. The macOS targets build only on macOS, and a web build installs its own Emscripten SDK into `emsdk/`. The libraries land in `addons/gde_gozen/bin/`.
+The Android targets need the Android NDK `28.1.13356709` in `~/.android-sdk/ndk/`, as the top of `build.sh` describes. The macOS targets build only on macOS, and a web build installs its own Emscripten SDK into `thirdparty/emsdk/`. The libraries land in `addons/gde_gozen/bin/`, and every other generated file in `build/` (delete it to start over), except what godot-cpp and the Emscripten SDK write inside their own submodules under `thirdparty/`.
 
 ---
 

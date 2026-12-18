@@ -1,34 +1,34 @@
 [submodule "FFmpeg"]
-	path = ffmpeg
+	path = thirdparty/ffmpeg
 	url = https://github.com/FFmpeg/FFmpeg.git
 	branch = release/8.1
 	ignore = dirty
 [submodule "godot-cpp"]
-	path = godot_cpp
+	path = thirdparty/godot_cpp
 	url = https://github.com/godotengine/godot-cpp.git
 	branch = master
 	ignore = dirty
 [submodule "emsdk"]
-	path = emsdk
+	path = thirdparty/emsdk
 	url = https://github.com/emscripten-core/emsdk.git
 	ignore = dirty
 [submodule "libvpx"]
-	path = libvpx
+	path = thirdparty/libvpx
 	url = https://chromium.googlesource.com/webm/libvpx
 	ignore = dirty
 [submodule "libaom"]
-	path = libaom
+	path = thirdparty/libaom
 	url = https://aomedia.googlesource.com/aom
 	ignore = dirty
 [submodule "nv-codec-headers"]
-	path = nv-codec-headers
+	path = thirdparty/nv-codec-headers
 	url = https://github.com/FFmpeg/nv-codec-headers.git
 	ignore = dirty
 [submodule "libva"]
-	path = libva
+	path = thirdparty/libva
 	url = https://github.com/intel/libva.git
 	ignore = dirty
 [submodule "vulkan-headers"]
-	path = vulkan-headers
+	path = thirdparty/vulkan-headers
 	url = https://github.com/KhronosGroup/Vulkan-Headers.git
 	ignore = dirty

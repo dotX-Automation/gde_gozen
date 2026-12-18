@@ -4,11 +4,12 @@
             "name": "Linux",
             "includePath": [
                 "${workspaceFolder}/**",
-                "${workspaceFolder}/ffmpeg/**",
-                "${workspaceFolder}/godot_cpp/gen/include/**",
-                "${workspaceFolder}/godot_cpp/include/**",
-                "${workspaceFolder}/libaom/**",
-                "${workspaceFolder}/libvpx/**"
+                "${workspaceFolder}/build/install/include/**",
+                "${workspaceFolder}/thirdparty/ffmpeg/**",
+                "${workspaceFolder}/thirdparty/godot_cpp/gen/include/**",
+                "${workspaceFolder}/thirdparty/godot_cpp/include/**",
+                "${workspaceFolder}/thirdparty/libaom/**",
+                "${workspaceFolder}/thirdparty/libvpx/**"
             ],
             "defines": [],
             "compilerPath": "/usr/bin/clang",
