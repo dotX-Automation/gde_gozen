@@ -8,7 +8,7 @@ extends Control
 ## AudioStreamPlayer and emits every signal.
 ## A live source plays latest-frame-wins and reconnects on its own. A finite one adds frame-rate
 ## pacing, seek, loop and audio-follow sync.
-## The media catalog is read from a one-shot GoZenMetadata probe.
+## The media catalog is the one-shot GoZenMetadata probe, exposed as metadata.
 ##
 ## Every open() resolves exactly once, by media_opened or media_error, unless close() or another
 ## open() comes first. An open that close() interrupted emits nothing.
@@ -168,14 +168,12 @@ var duration: float:
 var elapsed: float:
 	get: return (_current_frame / _frame_rate) if _frame_rate > 0.0 else 0.0
 
-## Absolute indices of the source's video, audio and subtitle streams, empty before the source
-## opens.
-var video_streams: PackedInt32Array:
-	get: return _metadata.get_video_streams() if _metadata != null else PackedInt32Array()
-var audio_streams: PackedInt32Array:
-	get: return _metadata.get_audio_streams() if _metadata != null else PackedInt32Array()
-var subtitle_streams: PackedInt32Array:
-	get: return _metadata.get_subtitle_streams() if _metadata != null else PackedInt32Array()
+## GoZenMetadata probe of the current open(), null until the probe succeeds and again from close().
+## Once the probe succeeds, set before the media_opened or media_error that resolves the open, and
+## kept after that media_error. A live reconnect keeps it without probing again.
+## Read-only: never call its open(), close() or cancel().
+var metadata: GoZenMetadata:
+	get: return _metadata
 #endregion
 
 
@@ -193,9 +191,9 @@ var _video: GoZenVideo = null
 var _opening: Object = null
 ## Count of open() calls, tagging the worker's deferred calls with their session.
 var _session: int = 0
-## Audio stream playing in audio_player.
+## Audio stream playing in audio_player, main thread only.
 var _audio: AudioStreamFFmpeg = null
-## Catalog probe of the source, written once by the worker and read-only after.
+## Catalog probe of the source, main thread only, set from the worker's probe through _post().
 var _metadata: GoZenMetadata = null
 
 var _shader_material: ShaderMaterial = null
@@ -508,31 +506,6 @@ func get_video_hardware_device() -> String:
 		device = _video.get_hardware_device()
 	_mutex.unlock()
 	return device
-
-
-## Title of stream stream_index, empty before the source opens.
-func get_stream_title(stream_index: int) -> String:
-	return _metadata.get_stream_title(stream_index) if _metadata != null else ""
-
-
-## Language of stream stream_index, empty before the source opens.
-func get_stream_language(stream_index: int) -> String:
-	return _metadata.get_stream_language(stream_index) if _metadata != null else ""
-
-
-## Chapter count, 0 before the source opens.
-func get_chapter_count() -> int:
-	return _metadata.get_chapter_count() if _metadata != null else 0
-
-
-## Chapter chapter_index, empty before the source opens.
-func get_chapter(chapter_index: int) -> Chapter:
-	var c := Chapter.new()
-	if _metadata != null:
-		c.start = _metadata.get_chapter_start_us(chapter_index) / 1_000_000.0
-		c.end = _metadata.get_chapter_end_us(chapter_index) / 1_000_000.0
-		c.title = str(_metadata.get_chapter_metadata(chapter_index).get("title", ""))
-	return c
 #endregion
 
 
@@ -547,7 +520,7 @@ func _open_and_decode() -> void:
 	if not _set_opening(meta) or meta.open(_path) != OK:
 		_post(_notify_error.bind("Cannot open: %s" % _path))
 		return
-	_metadata = meta
+	_post(func() -> void: _metadata = meta)
 
 	if video_enable and not meta.get_video_streams().is_empty():
 		var v := GoZenVideo.new()
@@ -567,14 +540,15 @@ func _open_and_decode() -> void:
 			_post(_notify_error.bind("Cannot decode first frame: %s" % _path))
 			return
 
+	var audio: AudioStreamFFmpeg = null
 	if audio_enable and not meta.get_audio_streams().is_empty():
 		var a := AudioStreamFFmpeg.new()
 		a.set_network_timeout(network_timeout)
 		if _set_opening(a) and a.open(_path, audio_stream) == OK:
-			_audio = a
+			audio = a
 		_set_opening(null)
 
-	if _video == null and _audio == null:
+	if _video == null and audio == null:
 		_post(_notify_error.bind("Nothing to play: %s" % _path))
 		return
 
@@ -582,7 +556,7 @@ func _open_and_decode() -> void:
 	if _video != null:
 		_store_frame()
 		facts = _video_facts()
-	_post(_on_opened.bind(facts))
+	_post(_on_opened.bind(facts, audio))
 
 	if _video == null:
 		return
@@ -796,11 +770,14 @@ func _take_seek() -> int:
 
 
 #region Main-thread Notifications (posted by the worker through _post)
-## Applies the opened source's facts, attaches its audio and emits media_opened.
+## Applies the opened source's facts, attaches the worker's audio stream unless set_audio_stream()
+## installed one first, and emits media_opened.
 ## Starts the audio of a play() that came first, and plays on autoplay.
-func _on_opened(facts: Dictionary) -> void:
+func _on_opened(facts: Dictionary, audio: AudioStreamFFmpeg) -> void:
 	_apply_facts(facts)
 
+	if _audio == null:
+		_audio = audio
 	if _audio != null:
 		audio_player.stream = _audio
 		if _is_playing:
@@ -1098,15 +1075,4 @@ func _sync_audio_video() -> void:
 				audio_player.pitch_scale = speed * 1.01
 		elif not ((audio_player.pitch_scale > speed) != (offset < 0.0)):
 			audio_player.pitch_scale = speed
-#endregion
-
-
-#region Inner Classes
-## A chapter of the source.
-class Chapter:
-	## Start in seconds.
-	var start: float
-	## End in seconds.
-	var end: float
-	var title: String
 #endregion

@@ -53,6 +53,15 @@ player.open("rtsp://camera.local/stream")  # Or a file, such as "res://clip.mp4"
 
 `open()` resolves exactly once, with `media_opened` or `media_error`, unless `close()` comes first. A live source emits `media_disconnected` and `media_reconnected` around a reconnection, which `reconnect_max_attempts` and `reconnect_delay` tune. The script documents every property, signal and method.
 
+`player.metadata` is the `GoZenMetadata` of the current open (codecs, stream indices, audio and video intrinsics, tags, chapters). It is set before `media_opened` or `media_error`, null when the source cannot be opened, kept when the open fails after the probe and across live reconnects, null after `close()`, and read-only:
+
+```gdscript
+player.media_opened.connect(func():
+    var m := player.metadata
+    if not m.get_video_streams().is_empty():
+        print(m.get_stream_codec(m.get_video_streams()[0])))
+```
+
 Hardware decoding is on by default. Opening the GPU devices once at startup, off the main thread, keeps the first probe (up to about 2 s when it wakes a sleeping laptop GPU) out of the streams' open:
 
 ```gdscript
