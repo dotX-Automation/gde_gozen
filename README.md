@@ -1,64 +1,87 @@
-# GDE GoZen
+# gde_gozen
 
-[![Discord](https://img.shields.io/discord/1120566516899926068?label=Discord&logo=discord&logoColor=white)](https://discord.gg/BdbUf7VKYC)
-[![License: LGPL v2](https://img.shields.io/badge/License-LGPL_v2-blue.svg)](https://www.gnu.org/licenses/lgpl-2.0)
+dotX Automation s.r.l.'s fork of [GDE GoZen](https://github.com/VoylinsGamedevJourney/gde_gozen), the GDExtension that plays media in the Godot engine through FFmpeg. This fork targets Godot 4.8 and puts **live RTSP video in HMI applications** first, with local media files as a secondary use: network reads are interruptible and reconnect on their own, video decodes on the GPU where one is available, and a threaded player node ties it together.
 
-<img src="./assets/icon.svg" alt="GoZen Logo" width="200"/>
+## Contents
 
-*Video playback addon for the Godot game engine*
+The addon is `addons/gde_gozen/`, with the compiled libraries in its `bin/` folder.
 
-## What is GDE GoZen?
-GDE GoZen is a GDExtension addon for the Godot game engine which provides video playback for all kinds of video formats. Godot natively only supports Theora, but with this GDExtension you'll be able to use files such as `.mp4` and more thanks to using the power of FFmpeg.
+- [x] `MediaPlayback`: a `Control` node that plays a live stream or a media file on its own decode thread, with automatic reconnection, audio track switching and HDR-aware output.
+- [x] `GoZenVideo`: a pull-based video decoder (`open`, `next_frame`, `seek_frame` and the Y, U, V and A planes) with hardware decoding and the process-wide GPU device API.
+- [x] `AudioStreamFFmpeg`: a streaming `AudioStream` for live and long sources.
+- [x] `GoZenAudio`: decodes the audio of a finite source at once, into PCM data or an `AudioStreamWAV`.
+- [x] `GoZenMetadata`: a one-shot media catalog (streams, codecs, languages, chapters) that holds no connection.
 
-GDE GoZen is part of the [GoZen project](https://github.com/VoylinsGamedevJourney/GoZen), a video editor made with Godot!
+| Platform | Architectures | Hardware decoding |
+| --- | --- | --- |
+| Linux | x86_64, arm64 | NVDEC, VAAPI, Vulkan |
+| Windows | x86_64, x86_32 | NVDEC, D3D11VA, D3D12VA, DXVA2 |
+| Android | arm64, arm32 | MediaCodec |
+| macOS | x86_64, arm64 | None |
+| Web | wasm32 | None |
 
-## Features
-- Smooth video playback;
-- Video seeking;
-- Godot 4.3+ support;
-- C# Support (beta);
-- Alpha video support; (for single stream alpha videos)
-- HTTPS/TLS network stream playback support;
-- Cross-platform (Linux, Windows, MacOS, and Android);
-- Playback speed control;
-- Regular updates;
+Hardware decoding is verified bit-exact against software on NVIDIA, Intel and AMD GPUs under Linux and Windows x86_64, and on a Snapdragon 8 Gen 2 phone. The 32-bit Windows build is untested, the macOS libraries are not built (they need a Mac), and the web build has never run in a browser.
 
-### Note
-Web build is possible, but has no audio support, no access to system files due to Godot web builds running in a sandbox, and performance is a lower compared to the other platform support. Due to these issues, the official builds don't have web support and for that you'd better use the Godot build in Theora video playback instead.
+## Requirements
 
-AV1 support is available when manually building, but take in mind that for MacOS, users will need to install AOM through brew to be able to use your project. That's why the official builds don't have AV1 support enabled by default, for the other builds (Windows + Linux) this saves some space and makes the application smaller.
+- Godot 4.8 or later.
+- Linux: glibc 2.34 or later. Hardware decoding needs an NVIDIA driver 530.41 or later for NVDEC, the system libva 2 with the GPU's VAAPI driver (`intel-media-va-driver` for Intel, Mesa for AMD), or a Vulkan driver with video decoding.
+- Windows: an NVIDIA driver 531.61 or later for NVDEC, and an interactive desktop session for DXVA2.
+- Android: API 24 or later.
 
-## How to use?
-Before you can use GDE GoZen in your project, you will need to compile the GDExtension. You will **need** the debug build for your current operating system, and the necessary compiled (debug and/or release) builds for the platforms you want to support.
+Every GPU driver is loaded at run time: a host without one decodes in software, and nothing is logged.
 
-> [!CAUTION]
-> The test room project **will NOT** work without having the GDExtension compiled!
+## Usage
 
-For more info about the compiling, head over to [the COMPILE_INFO manual](./COMPILE_INFO.md). For more info on how to use GDE GoZen, go to [the GDE GoZen manual](./addons/gde_gozen/README.md) which is included in the addon folder. The addon script has a lot of info as well on how to use the MediaPlayback node which comes with the addon.
+Copy `addons/gde_gozen/` into the `addons/` folder of the Godot project, then add a player:
 
-At this moment there's a limit of 2GB for the audio data, so video's over a couple of hours will not work!
+```gdscript
+var player := MediaPlayback.new()
+player.autoplay = true
+add_child(player)
+player.media_error.connect(func(message: String): push_warning(message))
+player.open("rtsp://camera.local/stream")  # Or a file, such as "res://clip.mp4".
+```
 
-### Download compiled version
-If compiling the addon for your system and all the operating systems which you want to support, they are also available on [my ko-fi page](https://ko-fi.com/s/c6ec85052b) and on [itch.io](https://voylin.itch.io/gde-gozen-video-playback-addon-for-godot). Source code will always be available for free and it will stay open source, so you can compile everything yourself.
+`open()` resolves exactly once, with `media_opened` or `media_error`, unless `close()` comes first. A live source emits `media_disconnected` and `media_reconnected` around a reconnection, which `reconnect_max_attempts` and `reconnect_delay` tune. The script documents every property, signal and method.
 
-Getting the compiled builds from Itch.io or Ko-fi gives you access to new compiled builds on every new release so you won't have to compile them all manualy. Getting the compiled versions through Ko-fi or Itch.io is also one of the best way's to support the future development of this GDExtension.
+Hardware decoding is on by default. Opening the GPU devices once at startup, off the main thread, keeps the first probe (up to about 2 s when it wakes a sleeping laptop GPU) out of the streams' open:
 
-## Supporting GDE GoZen
+```gdscript
+# At startup, off the main thread.
+var devices := GoZenVideo.open_hardware_devices()
+for type in devices:
+    print(type, ": ", devices[type].state, " ", devices[type].name)
 
-Supporting can be done through contributions to the project and through donations. For more information on how to contribute to the project, feel free to take a look at [the CONTRIBUTING manual](./.github/CONTRIBUTING.md). Financial supporting GDE GoZen and GoZen can be done through [my Ko-fi page](https://ko-fi.com/voylin)
+# The options toggle, while playing.
+player.video_hardware_decoding = enabled
 
-## Projects using GDE GoZen
-### Games
-- [vergissmeinnicht](https://ciaokokao.itch.io/vergissmeinnicht);
-- [Hypnotic Typing Prototype](https://mat383.com/blog/hypnotic-typing-prototype/);
+# A retry after a failure.
+GoZenVideo.open_hardware_devices()
+player.reselect_video_decoder()
+```
 
-### Projects
-- [GoZen - video editor](https://github.com/VoylinsGamedevJourney/GoZen)
+`player.get_video_hardware_device()` names the device decoding the stream, empty for software. A stream the GPU refuses (for example H.264 High 10 on NVDEC) plays in software while the others stay on the GPU.
 
-## Licensing
-Please be careful and read up on the licensing requirements of both this repo and of FFmpeg when using this GDExtension. Licensing is complicated and I'm not a lawyer. As long as you don't make adjustments to the way that FFmpeg gets compiled, there should be no issue for your projects/games.
+## Building
 
-> This software uses libraries from the FFmpeg project under the LGPLv2.1
+The build runs on a Linux x86_64 host (last run on Ubuntu 26.04) with Python 3.10 or later, and cross-compiles FFmpeg and the extension for each target. The Linux targets use Godot's buildroot SDK, which `build.py` downloads into `buildroot/` on first use (about 300 MB).
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/R6R4M1UM6)
-[Patreon page](https://patreon.com/voylin)
+```bash
+git submodule update --init --recursive
+sudo apt install scons cmake make pkg-config yasm nasm mingw-w64 libz-mingw-w64-dev
+python3 build.py   # One target, chosen interactively.
+./build.sh         # Every target except macOS and web.
+```
+
+The Android targets need the Android NDK `28.1.13356709` in `~/.android-sdk/ndk/`, as the top of `build.sh` describes. The macOS targets build only on macOS, and a web build installs its own Emscripten SDK into `emsdk/`. The libraries land in `addons/gde_gozen/bin/`.
+
+---
+
+## Copyright and License
+
+GDE GoZen is copyright Voylin and the GDE GoZen contributors. The changes in this fork are copyright 2026 dotX Automation s.r.l.
+
+Licensed under the GNU Lesser General Public License, version 2.1, see [LICENSE](LICENSE).
+
+The libraries statically include FFmpeg (built under the LGPL 2.1 or later, without GPL or nonfree components), libaom, libvpx and, on Linux, Android and web, LibreSSL, each under its own license.

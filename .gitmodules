@@ -20,3 +20,15 @@
 	path = libaom
 	url = https://aomedia.googlesource.com/aom
 	ignore = dirty
+[submodule "nv-codec-headers"]
+	path = nv-codec-headers
+	url = https://github.com/FFmpeg/nv-codec-headers.git
+	ignore = dirty
+[submodule "libva"]
+	path = libva
+	url = https://github.com/intel/libva.git
+	ignore = dirty
+[submodule "vulkan-headers"]
+	path = vulkan-headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+	ignore = dirty

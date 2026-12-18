@@ -35,7 +35,8 @@ signal media_ended
 signal media_disconnected
 ## A live source got the picture back, possibly at another resolution.
 signal media_reconnected
-## open() failed, or a live picture stayed lost past reconnect_max_attempts. message names the cause.
+## open() failed, a live picture stayed lost past reconnect_max_attempts, or a finite picture lost
+## its decoder. message names the cause.
 signal media_error(message: String)
 ## A live source lost the sound, which reconnects on its own.
 signal audio_disconnected
@@ -90,6 +91,16 @@ const PAUSE_POLL_MSEC: int = 10
 @export_group("Video")
 ## Decodes the picture. Read by open().
 @export var video_enable: bool = true
+## Tries the hardware decoders before the software one. Read by open(). Changing it while a video
+## is open switches the decoder at the next frame, with a freeze on a live source until its next
+## keyframe.
+@export var video_hardware_decoding: bool = true:
+	set(value):
+		video_hardware_decoding = value
+		_mutex.lock()
+		if _video != null:
+			_video.set_hardware_decoding(value)
+		_mutex.unlock()
 ## YUV to RGB matrix, replacing the stream's own when not AUTO.
 @export var video_color_profile: COLOR_PROFILE = COLOR_PROFILE.AUTO
 
@@ -478,6 +489,27 @@ func close() -> void:
 	media_closed.emit()
 
 
+## Requests a new decoder selection under video_hardware_decoding, performed at the next frame.
+## The retry after GoZenVideo.open_hardware_devices(), or after a hardware decoder failed and the
+## video fell back to software. A no-op without an open video.
+func reselect_video_decoder() -> void:
+	_mutex.lock()
+	if _video != null:
+		_video.reselect_decoder()
+	_mutex.unlock()
+
+
+## Device type that decoded the last frame, such as "cuda" or "vaapi", empty for software decoding
+## and without an open video.
+func get_video_hardware_device() -> String:
+	var device := ""
+	_mutex.lock()
+	if _video != null:
+		device = _video.get_hardware_device()
+	_mutex.unlock()
+	return device
+
+
 ## Title of stream stream_index, empty before the source opens.
 func get_stream_title(stream_index: int) -> String:
 	return _metadata.get_stream_title(stream_index) if _metadata != null else ""
@@ -522,12 +554,14 @@ func _open_and_decode() -> void:
 		if debug:
 			v.enable_debug()
 		v.set_network_timeout(network_timeout)
+		v.set_hardware_decoding(video_hardware_decoding)
 		if not _set_opening(v) or v.open(_path) != OK:
 			_post(_notify_error.bind("Cannot open video: %s" % _path))
 			return
 		_mutex.lock()
 		_video = v
 		_opening = null
+		_video.set_hardware_decoding(video_hardware_decoding)
 		_mutex.unlock()
 		if not _video.next_frame(false):
 			_post(_notify_error.bind("Cannot decode first frame: %s" % _path))
@@ -649,7 +683,8 @@ func _reconnect_sleep() -> void:
 
 
 ## Finite decode loop: paces frames at the frame rate times speed, skipping frames to catch up,
-## and applies seeks, loop and the end of the source.
+## and applies seeks, loop and the end of the source. Posts media_error and returns once the decoder
+## closed itself (a decoder reselection found no decoder).
 func _run_finite() -> void:
 	var fr := _video.get_framerate()
 	if fr <= 0.0:
@@ -662,6 +697,9 @@ func _run_finite() -> void:
 			if _video.seek_frame(target) == OK:
 				_store_frame()
 				_post(_seek_audio.bind(target))
+			elif not _video.is_open():
+				_post(_notify_error.bind("Cannot decode video: %s" % _path))
+				return
 			last = Time.get_ticks_usec()
 			acc = 0
 			continue
@@ -693,6 +731,9 @@ func _run_finite() -> void:
 			eof = true
 
 		if eof:
+			if not _video.is_open():
+				_post(_notify_error.bind("Cannot decode video: %s" % _path))
+				return
 			if loop:
 				if _video.seek_frame(0) == OK:
 					_store_frame()

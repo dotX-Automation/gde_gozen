@@ -5,7 +5,7 @@ GDE GoZen Builder Script
 This script handles the compilation of FFmpeg and the GDE GoZen plugin
 for multiple platforms and architectures.
 
-Windows and Linux can be build on Linux or Windows with WSL.
+Every target but macOS builds on a Linux host.
 For MacOS you need to use MacOS itself else building fails.
 
 For Web you need Emscripten installed.
@@ -21,16 +21,21 @@ import subprocess
 import shutil
 import urllib.request
 import tarfile
+import re
+import hashlib
 
 
 THREADS: int = os.cpu_count() or 4
-PATH_BUILD_WINDOWS: str = "build_on_windows.py"
 # ffmpeg/bin holds a single target at a time; this records which one it was built for.
 FFMPEG_TARGET_STAMP: str = "./ffmpeg/bin/.gozen_target"
 
 # Target Godot API passed to godot-cpp as `api_version` (required, no default).
 # Must match `compatibility_minimum` in addons/gde_gozen/gozen.gdextension.
 GODOT_API_VERSION: str = "4.8"
+
+# Godot's buildroot SDK release the Linux targets build with: GCC 15.2 against glibc 2.34, the glibc
+# floor of Godot GODOT_API_VERSION's own Linux builds.
+BUILDROOT_RELEASE: str = "godot-2026.05.x-1"
 
 # Emscripten SDK of the web target: the version Godot GODOT_API_VERSION builds its web templates with.
 EMSCRIPTEN_VERSION: str = "6.0.12"
@@ -40,6 +45,12 @@ ARCH_X86_32: str = "x86_32"
 ARCH_ARM64: str = "arm64"  # armv8
 ARCH_ARMV7A: str = "armv7a"
 ARCH_WASM32: str = "wasm32"
+
+# SHA-256 of each SDK archive of BUILDROOT_RELEASE, as GitHub publishes it.
+BUILDROOT_SHA256: dict[str, str] = {
+    ARCH_X86_64: "9ecde61f7d500ffbd8cffddef3149a01984802c033ca19935d25e28293f34bb8",
+    ARCH_ARM64: "2550952e511548d636fadce1ef09c7017a123f077918dac2a838975f4a2a43c3",
+}
 
 OS_LINUX: str = "linux"
 OS_WINDOWS: str = "windows"
@@ -80,12 +91,13 @@ ENABLED_MODULES = [
 DISABLED_MODULES = [
     "--disable-bzlib",
     "--disable-lzma",
-    # Hardware decoders
+    # Hardware decoders GoZenVideo does not use, VAAPI re-enabled on Linux
     "--disable-vaapi",
     "--disable-vdpau",
-    "--disable-cuda",
     "--disable-cuvid",
+    "--disable-amf",
     "--disable-nvenc",
+    "--disable-v4l2-m2m",
     # Others
     "--disable-muxers",
     "--disable-encoders",
@@ -101,11 +113,12 @@ DISABLED_MODULES = [
     "--disable-txtpages",
     "--disable-ffplay",
     "--disable-ffmpeg",
-    "--disable-hwaccels",
     # FFmpeg 7.0 fixes
     "--disable-libdrm",
-    "--disable-vulkan",
 ]
+
+# Hardware decoding off, for the targets that decode in software only.
+HWACCELS_DISABLED = ["--disable-cuda", "--disable-hwaccels", "--disable-vulkan"]
 
 
 def _print_options(title: str, options: list[str]) -> int:
@@ -145,6 +158,35 @@ def get_ndk_host_tag() -> str:
             sys.exit(2)
 
 
+def linux_toolchain(arch: str) -> str:
+    # Returns the tool prefix of the buildroot SDK of arch, such as <sdk>/bin/x86_64-godot-linux-gnu-, after
+    # downloading, verifying, extracting and relocating the SDK into buildroot/ when its stamp is missing.
+    triple = f"{'aarch64' if arch == ARCH_ARM64 else 'x86_64'}-godot-linux-gnu"
+    sdk = os.path.abspath(f"./buildroot/{triple}_sdk-buildroot")
+    stamp = f"{sdk}/.gozen_relocated"
+
+    if not os.path.exists(stamp):
+        tar_path = f"{sdk}.tar.bz2"
+        if not os.path.exists(tar_path):
+            os.makedirs("./buildroot", exist_ok=True)
+            url = f"https://github.com/godotengine/buildroot/releases/download/{BUILDROOT_RELEASE}/{triple}_sdk-buildroot.tar.bz2"
+            print(f"Downloading {url} ...")
+            urllib.request.urlretrieve(url, f"{tar_path}.part")
+            os.rename(f"{tar_path}.part", tar_path)
+        with open(tar_path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        if digest != BUILDROOT_SHA256[arch]:
+            os.remove(tar_path)
+            _fail(f"{tar_path} does not match its SHA-256, removed it: run the build again")
+        print(f"Extracting {tar_path} ...")
+        shutil.rmtree(sdk, ignore_errors=True)
+        subprocess.run(["tar", "-xjf", tar_path, "-C", "./buildroot"], check=True)
+        subprocess.run([f"{sdk}/relocate-sdk.sh"], check=True)
+        open(stamp, "w").close()
+
+    return f"{sdk}/bin/{triple}-"
+
+
 def compile_libvpx(platform: str, arch: str) -> None:
     if not os.path.exists("./libvpx"):
         print("Error: libvpx directory not found! Please clone it into ./libvpx")
@@ -170,11 +212,8 @@ def compile_libvpx(platform: str, arch: str) -> None:
 
     target = ""
     if platform == OS_LINUX:
-        if arch == ARCH_X86_64:
-            target = "x86_64-linux-gcc"
-        elif arch == ARCH_ARM64:
-            target = "arm64-linux-gcc"
-            env["CROSS"] = "aarch64-linux-gnu-"
+        target = "arm64-linux-gcc" if arch == ARCH_ARM64 else "x86_64-linux-gcc"
+        env["CROSS"] = linux_toolchain(arch)
     elif platform == OS_WINDOWS:
         target = "generic-gnu"
         toolchain = "i686" if arch == ARCH_X86_32 else "x86_64"
@@ -260,13 +299,12 @@ def compile_libaom(platform: str, arch: str) -> None:
     ]
 
     if platform == OS_LINUX:
-        if arch == ARCH_ARM64:
-            cmd += [
-                "-DCMAKE_SYSTEM_NAME=Linux",
-                "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
-                "-DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc",
-                "-DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++",
-            ]
+        cmd += [
+            "-DCMAKE_SYSTEM_NAME=Linux",
+            f"-DCMAKE_SYSTEM_PROCESSOR={'aarch64' if arch == ARCH_ARM64 else 'x86_64'}",
+            f"-DCMAKE_C_COMPILER={linux_toolchain(arch)}gcc",
+            f"-DCMAKE_CXX_COMPILER={linux_toolchain(arch)}g++",
+        ]
     elif platform == OS_WINDOWS:
         aom_toolchain = (
             "x86-mingw-gcc.cmake" if arch == ARCH_X86_32 else "x86_64-mingw-gcc.cmake"
@@ -287,8 +325,10 @@ def compile_libaom(platform: str, arch: str) -> None:
             f"-DCMAKE_TOOLCHAIN_FILE={ndk}/build/cmake/android.toolchain.cmake",
             f"-DANDROID_ABI={abi}",
             f"-DANDROID_PLATFORM=android-{ANDROID_API_LEVEL}",
-            "-DCONFIG_RUNTIME_CPU_DETECT=0",
         ]
+        # Only armv7a lacks runtime detection (it needs the NDK cpufeatures library).
+        if arch != ARCH_ARM64:
+            cmd.append("-DCONFIG_RUNTIME_CPU_DETECT=0")
     elif platform == OS_WEB:
         cmd.insert(0, "emcmake")
         cmd += [
@@ -354,13 +394,12 @@ def compile_libressl(platform: str, arch: str) -> None:
     ]
 
     if platform == OS_LINUX:
-        if arch == ARCH_ARM64:
-            cmd += [
-                "-DCMAKE_SYSTEM_NAME=Linux",
-                "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
-                "-DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc",
-                "-DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++",
-            ]
+        cmd += [
+            "-DCMAKE_SYSTEM_NAME=Linux",
+            f"-DCMAKE_SYSTEM_PROCESSOR={'aarch64' if arch == ARCH_ARM64 else 'x86_64'}",
+            f"-DCMAKE_C_COMPILER={linux_toolchain(arch)}gcc",
+            f"-DCMAKE_CXX_COMPILER={linux_toolchain(arch)}g++",
+        ]
     elif platform == OS_ANDROID:
         ndk = os.getenv("ANDROID_NDK_ROOT") or os.getenv("ANDROID_NDK")
         abi = "arm64-v8a" if arch == ARCH_ARM64 else "armeabi-v7a"
@@ -382,6 +421,56 @@ def compile_libressl(platform: str, arch: str) -> None:
         print("Error: libressl install failed!")
         sys.exit(1)
     print("libressl compilation finished!")
+
+
+def install_ffnvcodec() -> None:
+    # Installs the NVDEC headers and their ffnvcodec.pc into ffmpeg/bin. FFmpeg loads the driver at runtime.
+    prefix_bin = os.path.abspath("./ffmpeg/bin")
+    subprocess.run(["make", "install", f"PREFIX={prefix_bin}"], cwd="./nv-codec-headers", check=True)
+
+
+def install_va_loader(toolchain: str) -> None:
+    # Installs the libva headers, va_loader as libgozen_va.a and the libva and libva-drm pkg-config files
+    # naming it into ffmpeg/bin. FFmpeg's VAAPI then loads the system libva at runtime.
+    prefix_bin = os.path.abspath("./ffmpeg/bin")
+    include_dir = f"{prefix_bin}/include/va"
+    lib_dir = f"{prefix_bin}/lib"
+    os.makedirs(include_dir, exist_ok=True)
+    os.makedirs(f"{lib_dir}/pkgconfig", exist_ok=True)
+
+    for header in os.listdir("./libva/va"):
+        if header.endswith(".h"):
+            shutil.copy2(f"./libva/va/{header}", include_dir)
+    shutil.copy2("./libva/va/drm/va_drm.h", include_dir)
+
+    with open("./libva/meson.build") as f:
+        meson = f.read()
+    major, minor, micro = (
+        re.search(rf"va_api_{part}_version = (\d+)", meson).group(1) for part in ("major", "minor", "micro")
+    )
+    version = f"{major}.{minor}.{micro}"
+    with open("./libva/va/va_version.h.in") as f:
+        template = f.read()
+    for key, value in (("MAJOR", major), ("MINOR", minor), ("MICRO", micro), ("", version)):
+        template = template.replace(f"@VA_API_{key}_VERSION@" if key else "@VA_API_VERSION@", value)
+    with open(f"{include_dir}/va_version.h", "w") as f:
+        f.write(template)
+
+    obj = f"{lib_dir}/va_loader.o"
+    subprocess.run(
+        [f"{toolchain}gcc", "-O2", "-fPIC", "-fvisibility=hidden", f"-I{prefix_bin}/include", "-c", "./va_loader/va_loader.c", "-o", obj],
+        check=True,
+    )
+    subprocess.run([f"{toolchain}ar", "rcs", f"{lib_dir}/libgozen_va.a", obj], check=True)
+    os.remove(obj)
+
+    for name, libs in (("libva", "-L${libdir} -lgozen_va -ldl -lpthread"), ("libva-drm", "")):
+        with open(f"{lib_dir}/pkgconfig/{name}.pc", "w") as f:
+            f.write(
+                f"prefix={prefix_bin}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\n\n"
+                f"Name: {name}\nDescription: GDE GoZen loader of the system {name}\nVersion: {version}\n"
+                f"Requires: {'libva' if name == 'libva-drm' else ''}\nLibs: {libs}\nCflags: -I${{includedir}}\n"
+            )
 
 
 def compile_ffmpeg(platform: str, arch: str) -> None:
@@ -409,37 +498,38 @@ def compile_ffmpeg(platform: str, arch: str) -> None:
 def compile_ffmpeg_linux(arch: str) -> None:
     print("Configuring FFmpeg for Linux ...")
     prefix_bin = os.path.abspath("./ffmpeg/bin")
-    os.environ["PKG_CONFIG_PATH"] = (
-        f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig:/usr/lib/pkgconfig"
-    )
+    os.environ["PKG_CONFIG_LIBDIR"] = f"{prefix_bin}/lib/pkgconfig:{prefix_bin}/lib64/pkgconfig"
+    os.environ["PKG_CONFIG_PATH"] = os.environ["PKG_CONFIG_LIBDIR"]
+    toolchain = linux_toolchain(arch)
     compile_libvpx(OS_LINUX, arch)
     compile_libaom(OS_LINUX, arch)
     compile_libressl(OS_LINUX, arch)
+    install_ffnvcodec()
+    install_va_loader(toolchain)
+    shutil.copytree("./vulkan-headers/include", f"{prefix_bin}/include", dirs_exist_ok=True)
     cmd = [
         "./configure",
         "--prefix=./bin",
         "--disable-shared",
         "--enable-static",
         "--enable-pic",
-        "--disable-asm",
         f"--arch={arch}",
         "--target-os=linux",
+        "--enable-cross-compile",
+        f"--cross-prefix={toolchain}",
+        "--pkg-config=pkg-config",
         "--quiet",
         "--enable-pthreads",
         "--pkg-config-flags=--static",
-        "--extra-cflags=-fPIC",
+        f"--extra-cflags=-fPIC -I{prefix_bin}/include",
         "--enable-libvpx",
         "--enable-libtls",
+        "--enable-vulkan",
+        "--enable-nvdec",
     ]
     cmd += ENABLED_MODULES
     cmd += DISABLED_MODULES
-
-    if arch == "arm64":
-        cmd += [
-            "--enable-cross-compile",
-            "--cross-prefix=aarch64-linux-gnu-",
-            "--cc=aarch64-linux-gnu-gcc",
-        ]
+    cmd += ["--enable-vaapi"]
 
     if subprocess.run(cmd, cwd="./ffmpeg/").returncode != 0:
         print("Error: FFmpeg failed!")
@@ -498,6 +588,7 @@ def compile_ffmpeg_windows(arch: str) -> None:
     )
     compile_libvpx(OS_WINDOWS, arch)
     compile_libaom(OS_WINDOWS, arch)
+    install_ffnvcodec()
 
     cmd = [
         "./configure",
@@ -506,7 +597,6 @@ def compile_ffmpeg_windows(arch: str) -> None:
         "--disable-shared",
         "--enable-static",
         "--enable-pic",
-        "--disable-asm",
         f"--arch={ffmpeg_arch}",
         "--target-os=mingw32",
         "--enable-cross-compile",
@@ -518,6 +608,10 @@ def compile_ffmpeg_windows(arch: str) -> None:
         "--extra-cflags=-fPIC",
         "--enable-libvpx",
         "--enable-schannel",
+        "--enable-d3d11va",
+        "--enable-dxva2",
+        "--enable-d3d12va",
+        "--enable-nvdec",
     ]
     cmd += ENABLED_MODULES
     cmd += DISABLED_MODULES
@@ -564,6 +658,7 @@ def compile_ffmpeg_macos(arch: str) -> None:
     ]
     cmd += ENABLED_MODULES
     cmd += DISABLED_MODULES
+    cmd += HWACCELS_DISABLED
 
     result = subprocess.run(cmd, cwd="./ffmpeg/")
     if result.returncode != 0:
@@ -658,7 +753,6 @@ def compile_ffmpeg_android(arch: str) -> None:
         "--pkg-config-flags=--static",
         "--disable-shared",
         "--enable-static",
-        "--disable-asm",
         "--enable-pic",
         f"--arch={ffmpeg_arch}",
         "--target-os=android",
@@ -686,12 +780,12 @@ def compile_ffmpeg_android(arch: str) -> None:
         "--enable-parser=vorbis",
         "--enable-libvpx",
         "--enable-libtls",
+        "--enable-jni",
+        "--enable-mediacodec",
+        "--disable-vulkan",
     ]
     cmd += ENABLED_MODULES
     cmd += DISABLED_MODULES
-
-    if arch == ARCH_ARMV7A:
-        cmd += ["--disable-vulkan"]
 
     result = subprocess.run(cmd, cwd="./ffmpeg/")
     if result.returncode != 0:
@@ -795,6 +889,7 @@ def compile_ffmpeg_web(arch: str) -> None:
         "--enable-demuxer=image2pipe",
     ]
     cmd += DISABLED_MODULES
+    cmd += HWACCELS_DISABLED
 
     print(f"Running cmd: {cmd}")
     result = subprocess.run(cmd, cwd="./ffmpeg/", check=True)
@@ -842,8 +937,7 @@ def main():
         sys.exit(2)
 
     if os_platform.system() == "Windows":
-        # Oh no, Windows detected. ^^"
-        subprocess.run([sys.executable, PATH_BUILD_WINDOWS], cwd="./", check=True)
+        print("Building on a Windows host is not supported: run this script on Linux.")
         sys.exit(3)
 
     # Arm64 isn"t supported yet by mingw for Windows, so x86_64 only.
@@ -901,6 +995,9 @@ def main():
         if built_for != f"{platform}.{arch}":
             _fail(f"ffmpeg/bin was built for {built_for}, not {platform}.{arch}; recompile FFmpeg")
 
+
+    if platform == OS_LINUX:
+        linux_toolchain(arch)
 
     # Godot requires arm32 instead of armv7a.
     if arch == ARCH_ARMV7A:

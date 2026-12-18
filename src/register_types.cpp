@@ -1,10 +1,12 @@
 #include "register_types.hpp"
 
 
-// Registers the extension's classes at the scene level.
+// Installs FFmpeg's log callback and registers the extension's classes at the scene level.
 void initialize_gozen_library_init_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE)
 		return;
+
+	av_log_set_callback(FFmpeg::log_callback);
 
 	ClassDB::register_class<GoZenVideo>();
 	ClassDB::register_class<GoZenAudio>();

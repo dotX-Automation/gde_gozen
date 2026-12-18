@@ -21,14 +21,17 @@ libpath = f"{BIN_DIR}/libgozen{env_suffix}{env_shlibsuffix}"
 
 
 if "linux" in platform:
-    if arch == "arm64":
-        march_flags[arch] = "armv8-a"
-        env["CC"] = "aarch64-linux-gnu-gcc"
-        env["CXX"] = "aarch64-linux-gnu-g++"
-        env["LINK"] = "aarch64-linux-gnu-g++"
+    # Tools of the buildroot SDK that build.py installs: GCC 15.2 against glibc 2.34.
+    triple = ("aarch64" if arch == "arm64" else "x86_64") + "-godot-linux-gnu"
+    toolchain = f"buildroot/{triple}_sdk-buildroot/bin/{triple}-"
+    env["CC"] = toolchain + "gcc"
+    env["CXX"] = toolchain + "g++"
+    env["LINK"] = toolchain + "g++"
+    env["AR"] = toolchain + "ar"
+    env["RANLIB"] = toolchain + "ranlib"
 
     env.Append(
-        LINKFLAGS=["-static-libstdc++"],
+        LINKFLAGS=["-static-libstdc++", "-Wl,--no-undefined", "-Wl,-Bsymbolic"],
         CCFLAGS=[f"-march={march_flags[arch]}"],
         CPPFLAGS=["-Iffmpeg/bin", "-Iffmpeg/bin/include"],
         LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
@@ -36,7 +39,7 @@ if "linux" in platform:
     )
     env.Append(LIBS=["tls", "ssl", "crypto", "vpx", "aom"])
 
-    env.Append(LIBS=["z", "m", "pthread", "dl"])
+    env.Append(LIBS=["gozen_va", "z", "m", "pthread", "dl"])
 elif "windows" in platform:
     env.Append(LINKFLAGS=["-static"], LIBS=LIBS_COMMON)
 
@@ -44,7 +47,7 @@ elif "windows" in platform:
     env.Append(
         CPPPATH=["ffmpeg/bin/include"],
         LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
-        LIBS=["ws2_32", "bcrypt", "ncrypt", "crypt32", "secur32", "shlwapi", "mfuuid", "strmiids", "z"],
+        LIBS=["ws2_32", "bcrypt", "ncrypt", "crypt32", "secur32", "shlwapi", "mfuuid", "strmiids", "ole32", "z"],
     )
 elif "macos" in platform:
     # NOTE: MacOS can only be build on a MacOS machine!
@@ -87,14 +90,14 @@ elif "android" in platform:
         env.Append(CCFLAGS=["-march=armv7-a", "-mfloat-abi=softfp", "-mfpu=neon"])
 
     env.Append(
-        LINKFLAGS=["-static-libstdc++"],
+        LINKFLAGS=["-static-libstdc++", "-Wl,--no-undefined", "-Wl,-Bsymbolic"],
         CPPFLAGS=["-Iffmpeg/bin", "-Iffmpeg/bin/include"],
         LIBPATH=["ffmpeg/bin/lib", "ffmpeg/bin/lib64"],
         LIBS=LIBS_COMMON,
     )
 
     env.Append(LIBS=["tls", "ssl", "crypto", "vpx", "aom"])
-    env.Append(LIBS=["z", "m", "log"])
+    env.Append(LIBS=["z", "m", "log", "mediandk", "android"])
 elif "web" in platform:
     env.Append(
         CPPPATH=["ffmpeg/bin/include"],

@@ -100,14 +100,40 @@ class FFmpeg {
 	// one, clamped to [1, 16]. A finite source gets frame threading, a live one slice threading or a
 	// single thread. Frame threading delays output by thread_count - 1 frames.
 	static void enable_multithreading(AVCodecContext* codec_ctx, const AVCodec* codec, bool live);
-	// Receives the next decoded frame of stream stream_id, reading and sending packets as the decoder
-	// asks. Returns 0 with a frame, else a negative AVERROR: AVERROR_EOF once drained, AVERROR_EXIT
-	// when the interrupt callback fired. A read past its deadline or cancelled fails even when
-	// libavformat returned a packet.
+	// Packet handling of a get_frame caller: key_wait and skip_failed hold across calls, read_failed and skipped
+	// describe the last call.
+	struct ReadState {
+		bool key_wait = false;    // Drops the stream's packets before the next keyframe, cleared at that keyframe.
+		bool skip_failed = true;  // Skips any non-key packet that fails to decode, else only INVALIDDATA ones.
+		bool read_failed = false; // The last call failed to read a packet, AVERROR_EXIT included.
+		int skipped = 0;          // Packets the last call skipped after they failed to decode.
+	};
+	// Receives the next decoded frame of stream stream_id, reading and sending packets as the decoder asks. Returns 0
+	// or an AVERROR: AVERROR_EOF once drained, AVERROR_EXIT once the interrupt callback fires, even after a read. Skips
+	// a packet that fails to decode with AVERROR_INVALIDDATA, or as a non-key packet while state allows, applying and
+	// updating state when given. Prints read errors, and unless quiet the send errors of a skipping state.
 	static int get_frame(AVFormatContext* format_ctx, AVCodecContext* codec_ctx, int stream_id, AVFrame* frame,
-						 AVPacket* packet);
-	// Returns *hw_pix_fmt when the AV_PIX_FMT_NONE-terminated list pix_fmt holds it, else AV_PIX_FMT_NONE.
-	static enum AVPixelFormat get_hw_format(const enum AVPixelFormat* pix_fmt, enum AVPixelFormat* hw_pix_fmt);
+						 AVPacket* packet, ReadState* state = nullptr);
+	// A decoder to try: codec, on a device of hw_config's type through hw_config's hardware
+	// acceleration when hw_config is not null.
+	struct Decoder {
+		const AVCodec* codec;
+		const AVCodecHWConfig* hw_config;
+	};
+
+	// True while the calling thread probes a hardware decoder. log_callback then drops every FFmpeg
+	// message of that thread unless the log level is AV_LOG_VERBOSE or more (GoZenVideo::enable_debug()),
+	// and get_frame prints no send error.
+	static thread_local bool quiet;
+
+	// Decoders of codec_id worth trying before its software decoder, best first: the hardware wrapper
+	// decoders (AV_CODEC_CAP_HARDWARE, such as MediaCodec), then the first decoder with hardware
+	// accelerations on each device type it supports, in the order of HW_DEVICE_ORDER.
+	// interrupt is the calling decoder's InterruptState, or null.
+	static std::vector<Decoder> get_hardware_decoders(enum AVCodecID codec_id, const InterruptState* interrupt);
+	// FFmpeg log callback, installed at library initialization: passes each message on to
+	// av_log_default_callback unless quiet drops it.
+	static void log_callback(void* avcl, int level, const char* fmt, va_list vl);
 
 	// AVIO read and seek callbacks over the BufferData in opaque. seek_buffer answers AVSEEK_SIZE.
 	static int read_buffer_packet(void* opaque, uint8_t* buffer, int buffer_size);
@@ -129,10 +155,10 @@ void install_interrupt_callback(AVFormatContext* ctx, InterruptState* state);
 
 // --- Container open + metadata ---
 
-// Opens path, or bytes for a res:// or user:// path, and runs avformat_find_stream_info.
-// RTSP runs over TCP, headers are sent as HTTP headers and restrict_to limits the streams set up.
-// A memory source fills out_avio and out_buffer_data, and bytes must outlive the contexts.
-// Fails at once on a cancelled interrupt. Returns false on failure, after logging it.
+// Opens path, or bytes for a res:// or user:// path, and runs avformat_find_stream_info, during which the probe
+// decoders of the streams found at its start log their errors at the verbose level. RTSP runs over TCP, headers are
+// sent as HTTP headers and restrict_to limits the streams set up. A memory source fills out_avio and out_buffer_data,
+// and bytes must outlive the contexts. Fails at once on a cancelled interrupt. Returns false on failure, after logging.
 bool open_format_context(const String& path, const PackedByteArray& bytes, const String& headers,
 						 StreamMediaType restrict_to, UniqueAVFormatCtxInput& out_format_ctx,
 						 UniqueAVIOContext& out_avio, std::unique_ptr<BufferData>& out_buffer_data,

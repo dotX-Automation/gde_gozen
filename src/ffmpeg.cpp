@@ -1,6 +1,8 @@
 #include "ffmpeg.hpp"
+#include "hw_devices.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 
 // Prints msg as an error and returns false.
@@ -105,7 +107,13 @@ bool open_format_context(const String& path, const PackedByteArray& bytes, const
 	av_dict_free(&options);
 
 	out_format_ctx = make_unique_ffmpeg<AVFormatContext, AVFormatCtxInputDeleter>(temp_format_ctx);
-	if (avformat_find_stream_info(out_format_ctx.get(), nullptr) < 0) {
+	std::vector<AVDictionary*> stream_options(out_format_ctx->nb_streams, nullptr);
+	for (AVDictionary*& stream_option : stream_options)
+		av_dict_set_int(&stream_option, "log_level_offset", AV_LOG_VERBOSE - AV_LOG_ERROR, 0);
+	int found = avformat_find_stream_info(out_format_ctx.get(), stream_options.data());
+	for (AVDictionary*& stream_option : stream_options)
+		av_dict_free(&stream_option);
+	if (found < 0) {
 		out_format_ctx.reset();
 		out_avio.reset();
 		out_buffer_data.reset();
@@ -242,10 +250,14 @@ void FFmpeg::enable_multithreading(AVCodecContext* codec_ctx, const AVCodec* cod
 
 
 int FFmpeg::get_frame(AVFormatContext* format_ctx, AVCodecContext* codec_ctx, int stream_id, AVFrame* frame,
-					  AVPacket* packet) {
+					  AVPacket* packet, ReadState* state) {
 	int response = 0;
 	bool eof = false;
 
+	if (state) {
+		state->read_failed = false;
+		state->skipped = 0;
+	}
 	av_frame_unref(frame);
 	while ((response = avcodec_receive_frame(codec_ctx, frame)) == AVERROR(EAGAIN) && !eof) {
 		do {
@@ -256,7 +268,10 @@ int FFmpeg::get_frame(AVFormatContext* format_ctx, AVCodecContext* codec_ctx, in
 				av_packet_unref(packet);
 				response = AVERROR_EXIT;
 			}
-		} while (packet->stream_index != stream_id && response >= 0);
+		} while (response >= 0 && (packet->stream_index != stream_id ||
+								   (state && state->key_wait && !(packet->flags & AV_PKT_FLAG_KEY))));
+		if (response >= 0 && state)
+			state->key_wait = false;
 
 		if (response == AVERROR_EOF) {
 			eof = true;
@@ -264,13 +279,20 @@ int FFmpeg::get_frame(AVFormatContext* format_ctx, AVCodecContext* codec_ctx, in
 		} else if (response < 0) {
 			if (response != AVERROR_EXIT)
 				UtilityFunctions::printerr("Error reading frame! ", response);
+			if (state)
+				state->read_failed = true;
 			break;
 		} else {
 			response = avcodec_send_packet(codec_ctx, packet);
-			if (response < 0 && response != AVERROR_INVALIDDATA) {
-				UtilityFunctions::printerr("Problem sending package! ", response);
+			bool skip = !state || state->skip_failed;
+			bool key = packet->flags & AV_PKT_FLAG_KEY;
+			if (response < 0 && response != AVERROR_INVALIDDATA && (key || !skip)) {
+				if (!quiet && skip)
+					UtilityFunctions::printerr("Problem sending packet! ", response);
 				break;
 			}
+			if (response < 0 && state)
+				state->skipped++;
 		}
 		av_frame_unref(frame);
 	}
@@ -279,15 +301,41 @@ int FFmpeg::get_frame(AVFormatContext* format_ctx, AVCodecContext* codec_ctx, in
 }
 
 
-enum AVPixelFormat FFmpeg::get_hw_format(const enum AVPixelFormat* pix_fmt, enum AVPixelFormat* hw_pix_fmt) {
-	const enum AVPixelFormat* p;
+thread_local bool FFmpeg::quiet = false;
 
-	for (p = pix_fmt; *p != -1; p++)
-		if (*p == *hw_pix_fmt)
-			return *p;
 
-	UtilityFunctions::printerr("Failed to get HW surface format!");
-	return AV_PIX_FMT_NONE;
+std::vector<FFmpeg::Decoder> FFmpeg::get_hardware_decoders(enum AVCodecID codec_id, const InterruptState* interrupt) {
+	std::vector<Decoder> decoders;
+	const AVCodec* hwaccel_decoder = nullptr;
+	void* it = nullptr;
+
+	while (const AVCodec* codec = av_codec_iterate(&it)) {
+		if (codec->id != codec_id || !av_codec_is_decoder(codec))
+			continue;
+		if (codec->capabilities & AV_CODEC_CAP_HARDWARE) {
+			if (codec->wrapper_name && !strcmp(codec->wrapper_name, "mediacodec") &&
+				HwDevices::is_software_mediacodec(codec_id, interrupt))
+				continue;
+			decoders.push_back({codec, nullptr});
+		} else if (!hwaccel_decoder && avcodec_get_hw_config(codec, 0))
+			hwaccel_decoder = codec;
+	}
+
+	const AVCodecHWConfig* config;
+	for (AVHWDeviceType type : HW_DEVICE_ORDER)
+		for (int i = 0; hwaccel_decoder && (config = avcodec_get_hw_config(hwaccel_decoder, i)); i++)
+			if (config->device_type == type && (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) {
+				decoders.push_back({hwaccel_decoder, config});
+				break;
+			}
+
+	return decoders;
+}
+
+
+void FFmpeg::log_callback(void* avcl, int level, const char* fmt, va_list vl) {
+	if (!quiet || av_log_get_level() >= AV_LOG_VERBOSE)
+		av_log_default_callback(avcl, level, fmt, vl);
 }
 
 
