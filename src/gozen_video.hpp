@@ -78,15 +78,23 @@ class GoZenVideo : public Resource {
 	}
 	inline double get_network_timeout() const { return (double)network_timeout_us / 1'000'000.0; }
 
-	// Opens every hardware device type this build supports that is untried or failed, and returns
+	// Opens every listed hardware device type that is untried or failed, and returns
 	// get_hardware_devices(). Blocks the calling thread for each probe: CUDA about 120 ms, about 2 s when
 	// it wakes a sleeping laptop GPU, Vulkan up to hundreds of milliseconds. Process-wide, any thread.
 	// Meanwhile a concurrent get_hardware_devices() reports the type being probed as "opening".
 	static inline Dictionary open_hardware_devices() { return HwDevices::open_all(); }
-	// State of each hardware device type this build supports, keyed by type name in preference order:
+	// State of each listed hardware device type, keyed by type name in list order:
 	// {"state": "open", "opening", "failed" or "untried", "name": the GPU or driver name}. Empty without
 	// hardware decoding. Never blocks on a probe. Process-wide, any thread.
 	static inline Dictionary get_hardware_devices() { return HwDevices::snapshot(); }
+	// Sets the hardware device types a video may use and their order, by FFmpeg's names ("cuda", "vaapi", ...),
+	// matched case-insensitively and trimmed. A repeat keeps its first position, a type this build lacks is dropped,
+	// an unknown or unsupported name logs a warning, and [] means software only. An open video applies it at its
+	// next reselection. Process-wide, any thread, never blocks.
+	static inline void set_hardware_device_types(const PackedStringArray& types) { HwDevices::set_types(types); }
+	// Names of the listed hardware device types in order, by default those this build supports in
+	// preference order. Process-wide, any thread, never blocks.
+	static inline PackedStringArray get_hardware_device_types() { return HwDevices::get_types(); }
 	// Returns every hardware device type to untried and drops the shared references. Blocks while a type
 	// is being opened, up to a whole probe (about 2 s on a sleeping laptop GPU). A decoder keeps its
 	// device until it closes. Destroying a CUDA context costs about 60 ms on the thread that drops the

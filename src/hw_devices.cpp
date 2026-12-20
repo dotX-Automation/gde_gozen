@@ -6,6 +6,8 @@
 #include "hw_devices.hpp"
 #include "ffmpeg.hpp"
 
+#include <godot_cpp/variant/utility_functions.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -14,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -83,6 +86,56 @@ static bool is_supported(enum AVHWDeviceType type) {
 		if (t == type)
 			return true;
 	return false;
+}
+
+
+// Default order of the supported device types.
+static std::vector<AVHWDeviceType> default_types() {
+	std::vector<AVHWDeviceType> list;
+	for (AVHWDeviceType type : HW_DEVICE_ORDER)
+		if (is_supported(type))
+			list.push_back(type);
+	return list;
+}
+
+// The listed device types, guarded by types_mutex.
+static std::vector<AVHWDeviceType> listed_types = default_types();
+
+// Guards listed_types and is never held together with registry_mutex.
+static std::mutex types_mutex;
+
+
+void HwDevices::set_types(const PackedStringArray& names) {
+	std::vector<AVHWDeviceType> list;
+	for (const String& name : names) {
+		AVHWDeviceType type = av_hwdevice_find_type_by_name(name.strip_edges().to_lower().utf8().get_data());
+		if (type == AV_HWDEVICE_TYPE_NONE) {
+			UtilityFunctions::push_warning("GoZenVideo: unknown hardware device type \"" + name + "\"");
+			continue;
+		}
+		if (std::find(std::begin(HW_DEVICE_ORDER), std::end(HW_DEVICE_ORDER), type) == std::end(HW_DEVICE_ORDER)) {
+			UtilityFunctions::push_warning("GoZenVideo: unsupported hardware device type \"" + name + "\"");
+			continue;
+		}
+		if (is_supported(type) && std::find(list.begin(), list.end(), type) == list.end())
+			list.push_back(type);
+	}
+	std::lock_guard<std::mutex> lock(types_mutex);
+	listed_types = list;
+}
+
+
+PackedStringArray HwDevices::get_types() {
+	PackedStringArray names;
+	for (AVHWDeviceType type : types())
+		names.push_back(av_hwdevice_get_type_name(type));
+	return names;
+}
+
+
+std::vector<AVHWDeviceType> HwDevices::types() {
+	std::lock_guard<std::mutex> lock(types_mutex);
+	return listed_types;
 }
 
 
@@ -383,9 +436,7 @@ Dictionary HwDevices::open_all() {
 		for (auto entry = registry.begin(); entry != registry.end();)
 			entry = entry->second.state == DeviceState::FAILED ? registry.erase(entry) : std::next(entry);
 	}
-	for (AVHWDeviceType type : HW_DEVICE_ORDER) {
-		if (!is_supported(type))
-			continue;
+	for (AVHWDeviceType type : types()) {
 		AVBufferRef* device = acquire(type, nullptr);
 		av_buffer_unref(&device);
 	}
@@ -395,10 +446,9 @@ Dictionary HwDevices::open_all() {
 
 Dictionary HwDevices::snapshot() {
 	Dictionary devices;
+	std::vector<AVHWDeviceType> list = types();
 	std::lock_guard<std::mutex> lock(registry_mutex);
-	for (AVHWDeviceType type : HW_DEVICE_ORDER) {
-		if (!is_supported(type))
-			continue;
+	for (AVHWDeviceType type : list) {
 		auto entry = registry.find(type);
 		bool untried = entry == registry.end();
 		Dictionary device;

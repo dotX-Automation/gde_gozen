@@ -80,6 +80,19 @@ player.reselect_video_decoder()
 
 `player.get_video_hardware_device()` names the device decoding the stream, empty for software. A stream the GPU refuses (for example H.264 High 10 on NVDEC) plays in software while the others stay on the GPU.
 
+`GoZenVideo.set_hardware_device_types()` chooses which device types decoding tries and in which order, for the whole process. On a hybrid laptop, `["vaapi"]` at startup, before anything opens, decodes on the integrated GPU and never wakes the NVIDIA one. `get_hardware_device_types()` returns the default list to restore and `[]` means software only. A change applies at each video's next decoder selection, so an open player switches only after `player.reselect_video_decoder()`, and a GPU that already decoded stays powered (CUDA until the process exits), hence setting the list at startup. VAAPI takes the first render node whose driver initializes, so the NVIDIA GPU can wake when `nvidia-vaapi-driver` is installed, and Intel needs the iHD driver (`intel-media-va-driver`), else the list ends in software.
+
+```gdscript
+# At startup, before anything opens.
+var default_types := GoZenVideo.get_hardware_device_types()
+GoZenVideo.set_hardware_device_types(["vaapi"])
+
+# Back to the default or software only, applied to an open player by a reselection.
+GoZenVideo.set_hardware_device_types(default_types)
+GoZenVideo.set_hardware_device_types([])
+player.reselect_video_decoder()
+```
+
 ## Building
 
 The build runs on a Linux x86_64 host (last run on Ubuntu 26.04) with Python 3.10 or later, and cross-compiles FFmpeg and the extension for each target. The Linux targets use Godot's buildroot SDK, which `build.py` downloads into `build/buildroot/` on first use (about 300 MB).

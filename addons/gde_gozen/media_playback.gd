@@ -91,9 +91,9 @@ const PAUSE_POLL_MSEC: int = 10
 @export_group("Video")
 ## Decodes the picture. Read by open().
 @export var video_enable: bool = true
-## Tries the hardware decoders before the software one. Read by open(). Changing it while a video
-## is open switches the decoder at the next frame, with a freeze on a live source until its next
-## keyframe.
+## Tries the hardware decoders before the software one, on the device types of
+## GoZenVideo.get_hardware_device_types(). Read by open(). Changing it while a video is open
+## switches the decoder at the next frame, with a freeze on a live source until its next keyframe.
 @export var video_hardware_decoding: bool = true:
 	set(value):
 		video_hardware_decoding = value

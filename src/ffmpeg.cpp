@@ -306,6 +306,7 @@ thread_local bool FFmpeg::quiet = false;
 
 std::vector<FFmpeg::Decoder> FFmpeg::get_hardware_decoders(enum AVCodecID codec_id, const InterruptState* interrupt) {
 	std::vector<Decoder> decoders;
+	std::vector<std::pair<AVHWDeviceType, const AVCodec*>> typed_wrappers;
 	const AVCodec* hwaccel_decoder = nullptr;
 	void* it = nullptr;
 
@@ -313,21 +314,31 @@ std::vector<FFmpeg::Decoder> FFmpeg::get_hardware_decoders(enum AVCodecID codec_
 		if (codec->id != codec_id || !av_codec_is_decoder(codec))
 			continue;
 		if (codec->capabilities & AV_CODEC_CAP_HARDWARE) {
-			if (codec->wrapper_name && !strcmp(codec->wrapper_name, "mediacodec") &&
-				HwDevices::is_software_mediacodec(codec_id, interrupt))
-				continue;
-			decoders.push_back({codec, nullptr});
+			AVHWDeviceType wrapper_type =
+					codec->wrapper_name ? av_hwdevice_find_type_by_name(codec->wrapper_name) : AV_HWDEVICE_TYPE_NONE;
+			if (wrapper_type == AV_HWDEVICE_TYPE_NONE)
+				decoders.push_back({codec, nullptr});
+			else
+				typed_wrappers.push_back({wrapper_type, codec});
 		} else if (!hwaccel_decoder && avcodec_get_hw_config(codec, 0))
 			hwaccel_decoder = codec;
 	}
 
 	const AVCodecHWConfig* config;
-	for (AVHWDeviceType type : HW_DEVICE_ORDER)
+	for (AVHWDeviceType type : HwDevices::types()) {
+		for (const auto& wrapper : typed_wrappers) {
+			if (wrapper.first != type)
+				continue;
+			if (type == AV_HWDEVICE_TYPE_MEDIACODEC && HwDevices::is_software_mediacodec(codec_id, interrupt))
+				continue;
+			decoders.push_back({wrapper.second, nullptr});
+		}
 		for (int i = 0; hwaccel_decoder && (config = avcodec_get_hw_config(hwaccel_decoder, i)); i++)
 			if (config->device_type == type && (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) {
 				decoders.push_back({hwaccel_decoder, config});
 				break;
 			}
+	}
 
 	return decoders;
 }

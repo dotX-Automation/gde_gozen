@@ -127,8 +127,9 @@ class FFmpeg {
 	static thread_local bool quiet;
 
 	// Decoders of codec_id worth trying before its software decoder, best first: the hardware wrapper
-	// decoders (AV_CODEC_CAP_HARDWARE, such as MediaCodec), then the first decoder with hardware
-	// accelerations on each device type it supports, in the order of HW_DEVICE_ORDER.
+	// decoders without a device type (AV_CODEC_CAP_HARDWARE), then for each type of HwDevices::types()
+	// in list order the wrapper decoder of that type (only when listed, such as MediaCodec) and the
+	// first decoder with hardware accelerations on that type.
 	// interrupt is the calling decoder's InterruptState, or null.
 	static std::vector<Decoder> get_hardware_decoders(enum AVCodecID codec_id, const InterruptState* interrupt);
 	// FFmpeg log callback, installed at library initialization: passes each message on to

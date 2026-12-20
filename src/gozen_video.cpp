@@ -679,6 +679,10 @@ void GoZenVideo::_bind_methods() {
 								&GoZenVideo::open_hardware_devices);
 	ClassDB::bind_static_method(get_class_static(), D_METHOD("get_hardware_devices"),
 								&GoZenVideo::get_hardware_devices);
+	ClassDB::bind_static_method(get_class_static(), D_METHOD("set_hardware_device_types", "types"),
+								&GoZenVideo::set_hardware_device_types);
+	ClassDB::bind_static_method(get_class_static(), D_METHOD("get_hardware_device_types"),
+								&GoZenVideo::get_hardware_device_types);
 	ClassDB::bind_static_method(get_class_static(), D_METHOD("close_hardware_devices"),
 								&GoZenVideo::close_hardware_devices);
 
