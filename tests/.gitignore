@@ -1,0 +1,9 @@
+.work/
+project/addons/
+project/.godot/
+project/*.uid
+android/addons/
+android/media/
+android/.godot/
+android/*.apk
+android/*.idsig
